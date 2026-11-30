@@ -158,7 +158,14 @@ if ($q !== '') {
 ?>
 
 <style>
-.in-shell {
+/* The palette lives on the page, not on .in-shell: the records drawer
+   (#inDrawer) and the "New Inspection" launcher (#inNewModal) are rendered as
+   siblings *after* .in-shell closes, so tokens declared on .in-shell alone
+   never reach them — they inherited nothing and painted the modal transparent
+   over the table, leaving the checklist list to collide with the page behind
+   it. Declaring the same tokens on the two dialogs fixes it without giving
+   them .in-shell's layout rules (max-width / overflow clipping). */
+.in-shell, #inDrawer, #inNewModal {
   --in-bg: #F8FAFC;
   --in-surface: #FFFFFF;
   --in-border: #E2E8F0;
@@ -177,10 +184,12 @@ if ($q !== '') {
   --in-crit-bg: #FEF2F2;
   --in-crit-fg: #B91C1C;
   --in-crit-bd: #FECACA;
-  max-width: 100%;
-  overflow-x: clip;
   color: var(--in-text);
   font-variant-numeric: tabular-nums;
+}
+.in-shell {
+  max-width: 100%;
+  overflow-x: clip;
 }
 .in-header {
   display: flex;

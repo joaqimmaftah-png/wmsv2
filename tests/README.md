@@ -223,6 +223,26 @@ whether it is model-specific, editing pre-fills its scope, and the master lists
 the stock lines holding each grade). PHP, database, authenticated-browser and
 month-end fixtures remain required; see `docs/lubricant-planning-table-audit.md`.
 
+## Dialog style scope (Node)
+
+```bash
+node tests/dialog_style_scope_ux.js
+```
+
+Guards a class of layout bug that no PHP test can see: a palette of
+`--xx-*` custom properties is declared on a page shell (`.in-shell`,
+`.bl-shell`, `#invShell`) and the drawer/modal is then rendered as a **sibling**
+after that shell closes. Custom properties inherit through the DOM, not the
+stylesheet, so on those dialogs every `var(--xx-surface)` resolves to nothing,
+the panel background becomes `transparent`, and the dialog content paints
+straight over the table underneath — exactly what the "New Inspection" launcher
+was doing. The test walks the template to prove each dialog is outside its
+shell, then requires the dialog to declare every token the page uses, and
+requires an opaque (non-transparent) panel background. It covers Inspections
+(drawer + launcher), Backlog (drawer + supervisor modal) and Inventory (drawer +
+movement modal); Suppliers is unaffected because it uses `:root` tokens. A real
+browser pass is still required for final visual sign-off.
+
 ## Asset-linked inspection form (Node)
 
 ```bash
