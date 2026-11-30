@@ -1020,7 +1020,11 @@ if ($q !== '') {
                     <?php endif; ?>
                   </div>
                   <div class="in-cell-sub">
-                    <?= $h(trim((string)$r->equipment_type . ($r->model ? ' · ' . $r->model : '')) ?: '—') ?>
+                    <?= $h(trim(
+                        (string)$r->equipment_type
+                        . (isset($r->brand) && $r->brand ? ' · ' . $r->brand : '')
+                        . ($r->model ? ' · ' . $r->model : '')
+                    ) ?: '—') ?>
                   </div>
                 </td>
                 <td>

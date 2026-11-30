@@ -153,6 +153,41 @@
     </div>
     <?php endif; ?>
 
+    <!-- OEM fluid standards — the manufacturer quantities that govern this machine -->
+    <div class="wms-card mb-3">
+      <div class="card-head">
+        <i class="bi bi-droplet text-primary me-1"></i>OEM Fluid Specifications
+        <?php if (!empty($oem_write)): ?>
+        <a href="<?= base_url('lubricants/specifications') ?>" class="btn btn-sm btn-outline-primary ms-auto" style="font-size:11px;">Manage</a>
+        <?php endif; ?>
+      </div>
+      <div class="card-body p-0">
+        <?php if (empty($oem_fluids)): ?>
+          <div class="text-center py-3 text-muted" style="font-size:12.5px;">
+            No manufacturer fluid standard is configured for <?= htmlspecialchars((string)($equipment->type_name ?: 'this machine class'), ENT_QUOTES, 'UTF-8') ?>.
+          </div>
+        <?php else: ?>
+          <table style="width:100%;font-size:12.5px;">
+            <?php foreach ($oem_fluids as $of): $osp = $of['spec']; ?>
+            <tr>
+              <td class="py-1 px-3" style="width:46%;">
+                <?= htmlspecialchars((string)$osp->lube_name, ENT_QUOTES, 'UTF-8') ?>
+                <?php if (!empty($osp->lube_grade)): ?><span class="text-muted"> · <?= htmlspecialchars((string)$osp->lube_grade, ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?>
+                <div style="font-size:10.5px;color:#94a3b8;"><?= htmlspecialchars((string)$of['label'], ENT_QUOTES, 'UTF-8') ?></div>
+              </td>
+              <td class="fw-500 py-1 px-3" style="text-align:right;">
+                <?= number_format((float)$osp->recommended_qty, 2) ?> <?= htmlspecialchars((string)$osp->unit, ENT_QUOTES, 'UTF-8') ?>
+                <?php if ($osp->service_interval_hours !== NULL): ?>
+                <div style="font-size:10.5px;color:#94a3b8;font-weight:400;">every <?= (int)$osp->service_interval_hours ?> hrs</div>
+                <?php endif; ?>
+              </td>
+            </tr>
+            <?php endforeach; ?>
+          </table>
+        <?php endif; ?>
+      </div>
+    </div>
+
     <!-- PM Schedules -->
     <div class="wms-card">
       <div class="card-head">

@@ -21,6 +21,9 @@ class Lubricant_model extends CI_Model {
         return in_array($s, self::$CATEGORIES, TRUE) ? $s : 'Other';
     }
 
+    /** Cached result of the 0020 brand/model scope probe. */
+    protected $_has_model_scope = NULL;
+
     /** Validate YYYY-MM month string; fall back to current month on malformed input. */
     public static function clean_month($raw) {
         $s = trim((string)$raw);
@@ -47,12 +50,274 @@ class Lubricant_model extends CI_Model {
             ->from('lube_specifications ls')
             ->join('equipment_types et', 'et.id = ls.equipment_type_id')
             ->join('lube_types lt', 'lt.id = ls.lube_type_id')
-            ->order_by('et.name')->order_by('lt.name')->get()->result();
+            ->order_by('et.name')->order_by('ls.brand')->order_by('ls.model')->order_by('lt.name')->get()->result();
     }
 
-    public function get_spec($equipment_type_id, $lube_type_id) {
-        return $this->db->where('equipment_type_id', (int)$equipment_type_id)
-            ->where('lube_type_id', (int)$lube_type_id)->get('lube_specifications')->row();
+    /** True when the OEM standards carry the brand/model scope columns (0020). */
+    public function has_model_scope() {
+        if ($this->_has_model_scope === NULL) {
+            $this->_has_model_scope = $this->db->table_exists('lube_specifications')
+                && $this->db->field_exists('brand', 'lube_specifications')
+                && $this->db->field_exists('model', 'lube_specifications');
+        }
+        return $this->_has_model_scope;
+    }
+
+    /**
+     * The OEM standard that governs one grade on one machine.
+     *
+     * Resolution order (most specific first):
+     *   1. the brand + model row      ADT · CAT · 745
+     *   2. the brand row              ADT · CAT · (any model)
+     *   3. the model row              ADT · (any brand) · 745
+     *   4. the class default row      ADT · (any brand/model)
+     *
+     * A machine with no brand/model on file resolves step 4 only, which is the
+     * behaviour every caller had before model-level standards existed. When
+     * the scope columns are missing (pre-0020 database) the class default is
+     * returned, so no screen breaks while a migration is pending.
+     *
+     * @param  int         $equipment_type_id machine class
+     * @param  int         $lube_type_id      fluid grade
+     * @param  string|null $brand             asset brand, may be NULL/empty
+     * @param  string|null $model             asset model, may be NULL/empty
+     * @return object|null
+     */
+    public function get_spec($equipment_type_id, $lube_type_id, $brand = NULL, $model = NULL) {
+        $type_id = (int)$equipment_type_id;
+        $lube_id = (int)$lube_type_id;
+        if ($type_id <= 0 || $lube_id <= 0) return NULL;
+
+        if (!$this->has_model_scope()) {
+            return $this->db->where('equipment_type_id', $type_id)
+                ->where('lube_type_id', $lube_id)->get('lube_specifications')->row();
+        }
+
+        $want_brand = self::clean_scope_key($brand);
+        $want_model = self::clean_scope_key($model);
+
+        // Ordered candidates, each an exact (brand, model) pair. A blank key
+        // means "no restriction", never "the row whose brand is empty" — the
+        // pair is matched literally below.
+        $candidates = array();
+        if ($want_brand !== '' && $want_model !== '') $candidates[] = array($want_brand, $want_model);
+        if ($want_brand !== '')                         $candidates[] = array($want_brand, '');
+        if ($want_model !== '')                         $candidates[] = array('', $want_model);
+        $candidates[] = array('', '');
+
+        $rows = $this->db->from('lube_specifications')
+            ->where('equipment_type_id', $type_id)
+            ->where('lube_type_id', $lube_id)
+            ->order_by('id', 'ASC')
+            ->get()->result();
+
+        foreach ($candidates as $pair) {
+            foreach ($rows as $row) {
+                $row_brand = self::clean_scope_key(isset($row->brand) ? $row->brand : '');
+                $row_model = self::clean_scope_key(isset($row->model) ? $row->model : '');
+                if ($row_brand === $pair[0] && $row_model === $pair[1]) return $row;
+            }
+        }
+        return NULL;
+    }
+
+    /**
+     * Every standard that applies to one machine, most specific first, with the
+     * resolution note a screen can print ("CAT 745", "CAT (all models)",
+     * "class default").
+     *
+     * @param  int         $equipment_type_id
+     * @param  string|null $brand
+     * @param  string|null $model
+     * @return array[] each: ['spec'=>object,'scope'=>'model'|'brand'|'class','label'=>string]
+     */
+    public function get_specs_for_equipment($equipment_type_id, $brand = NULL, $model = NULL) {
+        $type_id = (int)$equipment_type_id;
+        if ($type_id <= 0) return array();
+
+        if (!$this->has_model_scope()) {
+            $rows = $this->db->select('ls.*, lt.name as lube_name, lt.grade as lube_grade, lt.unit, lt.category, lt.status as lube_status')
+                ->from('lube_specifications ls')
+                ->join('lube_types lt', 'lt.id = ls.lube_type_id')
+                ->where('ls.equipment_type_id', $type_id)
+                ->order_by('lt.category')->order_by('lt.name')
+                ->get()->result();
+            $out = array();
+            foreach ($rows as $r) {
+                if ((string)(isset($r->status) ? $r->status : 'Active') !== 'Active') continue;
+                $out[] = array('spec' => $r, 'scope' => 'class', 'label' => 'Class default');
+            }
+            return $out;
+        }
+
+        $rows = $this->db->select('ls.*, lt.name as lube_name, lt.grade as lube_grade, lt.unit, lt.category, lt.status as lube_status')
+            ->from('lube_specifications ls')
+            ->join('lube_types lt', 'lt.id = ls.lube_type_id')
+            ->where('ls.equipment_type_id', $type_id)
+            ->order_by('lt.category')->order_by('lt.name')->order_by('ls.id')
+            ->get()->result();
+
+        $want_brand = self::clean_scope_key($brand);
+        $want_model = self::clean_scope_key($model);
+
+        $byLube = array();
+        foreach ($rows as $r) {
+            // A discontinued grade keeps its historical standards but no
+            // longer governs what is issued today.
+            if ((string)(isset($r->lube_status) ? $r->lube_status : 'Active') !== 'Active') continue;
+            $lid       = (int)$r->lube_type_id;
+            $row_brand = self::clean_scope_key(isset($r->brand) ? $r->brand : '');
+            $row_model = self::clean_scope_key(isset($r->model) ? $r->model : '');
+
+            if ($row_brand === '' && $row_model === '') {
+                $rank = 1; $scope = 'class'; $label = 'Class default';
+            } elseif ($want_brand !== '' && $want_model !== ''
+                      && $row_brand === $want_brand && $row_model === $want_model) {
+                $rank = 4; $scope = 'model'; $label = $row_brand . ' ' . $row_model;
+            } elseif ($want_brand !== '' && $row_brand === $want_brand && $row_model === '') {
+                $rank = 3; $scope = 'brand'; $label = $row_brand . ' (all models)';
+            } elseif ($want_model !== '' && $row_model === $want_model && $row_brand === '') {
+                $rank = 2; $scope = 'brand'; $label = 'All brands · ' . $row_model;
+            } else {
+                // A standard for a different brand/model does not govern this asset.
+                continue;
+            }
+
+            if (!isset($byLube[$lid]) || $byLube[$lid]['rank'] < $rank) {
+                $byLube[$lid] = array('rank' => $rank, 'spec' => $r, 'scope' => $scope, 'label' => $label);
+            }
+        }
+
+        foreach ($byLube as &$row) unset($row['rank']);
+        unset($row);
+        return array_values($byLube);
+    }
+
+    /**
+     * The exact row for one scope, used by the upsert so re-saving a standard
+     * updates it rather than adding a near-duplicate. Blank brand/model on a
+     * pre-0020 database resolves to the single class-wide row.
+     */
+    public function find_scope_spec($equipment_type_id, $lube_type_id, $brand = '', $model = '') {
+        $type_id = (int)$equipment_type_id;
+        $lube_id = (int)$lube_type_id;
+        if ($type_id <= 0 || $lube_id <= 0) return NULL;
+
+        if (!$this->has_model_scope()) {
+            return $this->db->where('equipment_type_id', $type_id)
+                ->where('lube_type_id', $lube_id)->get('lube_specifications')->row();
+        }
+
+        $want_brand = self::clean_scope_key($brand);
+        $want_model = self::clean_scope_key($model);
+
+        $rows = $this->db->where('equipment_type_id', $type_id)
+            ->where('lube_type_id', $lube_id)
+            ->order_by('id', 'ASC')
+            ->get('lube_specifications')->result();
+
+        // Compare in PHP, not in SQL: a scope saved before the key was
+        // normalised must still be found, or saving would add a second row.
+        foreach ($rows as $row) {
+            if (self::clean_scope_key(isset($row->brand) ? $row->brand : '') === $want_brand
+                && self::clean_scope_key(isset($row->model) ? $row->model : '') === $want_model) {
+                return $row;
+            }
+        }
+
+        // A class-wide row written before 0020 has brand/model NULL rather than
+        // the blank-string default, so normalise as we look. `has_model_scope()`
+        // already guarantees both columns exist here.
+        return $this->db->where('equipment_type_id', $type_id)
+            ->where('lube_type_id', $lube_id)
+            ->where('brand IS NULL', NULL, FALSE)
+            ->where('model IS NULL', NULL, FALSE)
+            ->get('lube_specifications')->row();
+    }
+
+    /**
+     * Brand / model combinations actually present in the asset register, so the
+     * specification editor offers what the fleet really is instead of asking
+     * for free text that will never match an asset.
+     *
+     * @return array[] each: ['type_id'=>int,'type_name'=>string,'brand'=>string,
+     *                        'model'=>string,'assets'=>int]
+     */
+    public function get_fleet_brand_models() {
+        if (!$this->db->table_exists('equipment')) return array();
+
+        $rows = $this->db->select('e.equipment_type_id, e.brand, e.model, et.name AS type_name, COUNT(*) AS assets')
+            ->from('equipment e')
+            ->join('equipment_types et', 'et.id = e.equipment_type_id', 'left')
+            ->where('e.status !=', 'Retired')
+            ->where('e.brand IS NOT NULL', NULL, FALSE)
+            ->where('e.brand !=', '')
+            ->group_by('e.equipment_type_id, e.brand, e.model, et.name')
+            ->order_by('et.name')->order_by('e.brand')->order_by('e.model')
+            ->get()->result();
+
+        $out = array();
+        foreach ($rows as $r) {
+            $out[] = array(
+                'type_id'   => (int)$r->equipment_type_id,
+                'type_name' => (string)($r->type_name ?: '—'),
+                'brand'     => self::clean_scope_key($r->brand),
+                'model'     => self::clean_scope_key(isset($r->model) ? $r->model : ''),
+                'assets'    => (int)$r->assets,
+            );
+        }
+        return $out;
+    }
+
+    /**
+     * Inventory lines that hold a fluid grade (`materials.lube_type_id`, 0020).
+     *
+     * Purely a read for the specification register: lubricants are not stock
+     * items in this application, so this link never moves stock and never
+     * touches the consumption ledger. Returns an empty map on a database where
+     * the column or table is missing.
+     *
+     * @return array lube_type_id => array of ['item_code','description','balance','location']
+     */
+    public function get_stock_lines_by_lube() {
+        $out = array();
+        if (!$this->db->table_exists('materials')
+            || !$this->db->field_exists('lube_type_id', 'materials')) {
+            return $out;
+        }
+
+        $rows = $this->db->select('id, item_code, description, final_qty, location, lube_type_id')
+            ->from('materials')
+            ->where('lube_type_id IS NOT NULL', NULL, FALSE)
+            ->order_by('item_code')
+            ->get()->result();
+
+        foreach ($rows as $r) {
+            $lid = (int)$r->lube_type_id;
+            if (!isset($out[$lid])) $out[$lid] = array();
+            $out[$lid][] = array(
+                'id'          => (int)$r->id,
+                'item_code'   => (string)$r->item_code,
+                'description' => (string)$r->description,
+                'balance'     => (float)$r->final_qty,
+                'location'    => (string)($r->location ?: ''),
+            );
+        }
+        return $out;
+    }
+
+    /**
+     * Normalise a scope key for comparison. Case and runs of whitespace are
+     * ignored ("cat 745" ≡ "CAT  745") and an empty/NULL value means "not
+     * restricted", stored as '' in the table.
+     */
+    public static function clean_scope_key($value) {
+        $s = trim((string)$value);
+        if ($s === '') return '';
+        $s = preg_replace('/\s+/', ' ', $s);
+        if (function_exists('mb_strtoupper')) $s = mb_strtoupper($s, 'UTF-8');
+        else $s = strtoupper($s);
+        return $s;
     }
 
     public function get_consumption_by_id($id) {
@@ -366,7 +631,7 @@ class Lubricant_model extends CI_Model {
         $globalFrom = $m0 . '-01';
         $globalTo   = date('Y-m-t', strtotime($m1 . '-01'));
 
-        $schedules = $this->db->select('ps.next_due_date, e.equipment_type_id')
+        $schedules = $this->db->select('ps.next_due_date, e.equipment_type_id, e.brand, e.model')
             ->from('pm_schedules ps')
             ->join('equipment e', 'e.id = ps.equipment_id')
             ->where('ps.status', 'Active')
@@ -375,22 +640,24 @@ class Lubricant_model extends CI_Model {
             ->get()
             ->result();
 
-        $specs = $this->db->get('lube_specifications')->result();
-        $specsByEqType = array();
-        foreach ($specs as $sp) {
-            $et = (int)$sp->equipment_type_id;
-            if (!isset($specsByEqType[$et])) $specsByEqType[$et] = array();
-            $specsByEqType[$et][] = $sp;
-        }
-
+        // Same machine-specific resolution as get_pm_driven_requirement():
+        // a model-level standard replaces its class default for that machine.
+        $specCache = array();
         $result = array($m0 => array(), $m1 => array());
         foreach ($schedules as $pm) {
             $ym = substr((string)$pm->next_due_date, 0, 7);
             if (!isset($result[$ym])) continue;
             $et = (int)$pm->equipment_type_id;
-            if (empty($specsByEqType[$et])) continue;
-            foreach ($specsByEqType[$et] as $spec) {
-                $lid = (int)$spec->lube_type_id;
+            $key = $et . '|' . self::clean_scope_key(isset($pm->brand) ? $pm->brand : '')
+                        . '|' . self::clean_scope_key(isset($pm->model) ? $pm->model : '');
+            if (!isset($specCache[$key])) {
+                $specCache[$key] = $this->get_specs_for_equipment($et,
+                    isset($pm->brand) ? $pm->brand : NULL,
+                    isset($pm->model) ? $pm->model : NULL);
+            }
+            foreach ($specCache[$key] as $entry) {
+                $spec = $entry['spec'];
+                $lid  = (int)$spec->lube_type_id;
                 if (!isset($result[$ym][$lid])) $result[$ym][$lid] = 0.0;
                 $result[$ym][$lid] += (float)$spec->recommended_qty;
             }
@@ -400,18 +667,24 @@ class Lubricant_model extends CI_Model {
 
     /* ─── PM-DRIVEN LUBE REQUIREMENT (date + hours based) ────────────── */
     public function get_pm_driven_requirement($from, $to, $avg_daily_hrs = 20) {
-        $schedules = $this->db->select('ps.*, e.equipment_type_id, e.current_hours')
+        $schedules = $this->db->select('ps.*, e.equipment_type_id, e.current_hours, e.brand, e.model')
             ->from('pm_schedules ps')
             ->join('equipment e', 'e.id = ps.equipment_id')
             ->where('ps.status', 'Active')
             ->get()->result();
 
-        $specs = $this->db->get('lube_specifications')->result();
-        $specsByType = array();
-        foreach ($specs as $s) {
-            if (!isset($specsByType[$s->equipment_type_id])) $specsByType[$s->equipment_type_id] = array();
-            $specsByType[$s->equipment_type_id][$s->lube_type_id] = $s;
-        }
+        // Specs are resolved per MACHINE, not per class: a CAT 745 and an XCMG
+        // XDA45 of the same class may carry different sump capacities. The
+        // resolution itself is memoised per (class, brand, model) so a large
+        // fleet still runs a fixed number of lookups.
+        $specCache = array();
+        $specsFor = function ($type_id, $brand, $model) use (&$specCache) {
+            $key = (int)$type_id . '|' . self::clean_scope_key($brand) . '|' . self::clean_scope_key($model);
+            if (!isset($specCache[$key])) {
+                $specCache[$key] = $this->get_specs_for_equipment($type_id, $brand, $model);
+            }
+            return $specCache[$key];
+        };
 
         $today = date('Y-m-d');
         $requirement = array();
@@ -437,9 +710,14 @@ class Lubricant_model extends CI_Model {
             }
 
             if (!$due_in_period) continue;
-            if (!isset($specsByType[$ps->equipment_type_id])) continue;
 
-            foreach ($specsByType[$ps->equipment_type_id] as $lid => $spec) {
+            $applicable = $specsFor($ps->equipment_type_id,
+                isset($ps->brand) ? $ps->brand : NULL,
+                isset($ps->model) ? $ps->model : NULL);
+
+            foreach ($applicable as $entry) {
+                $spec = $entry['spec'];
+                $lid  = (int)$spec->lube_type_id;
                 if (!isset($requirement[$lid])) {
                     $requirement[$lid] = array('lube_type_id' => $lid, 'qty' => 0.0, 'services' => 0);
                 }

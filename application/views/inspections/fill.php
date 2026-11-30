@@ -20,7 +20,16 @@ $cols = $is_matrix && is_array($template->columns) ? $template->columns : array(
 .insp-wrap{max-width:1180px;margin:0 auto;padding:22px 24px 60px;}
 .insp-title{font-size:20px;font-weight:600;color:var(--t1);margin-bottom:2px;}
 .insp-sub{font-size:12.5px;color:var(--t2);margin-bottom:18px;}
-.insp-header-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;background:var(--surface);border:1px solid var(--sep);border-radius:10px;padding:16px;margin-bottom:20px;}
+.insp-header-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;background:var(--surface);border:1px solid var(--sep);border-radius:10px;padding:16px;margin-bottom:12px;}
+.insp-asset-fld{grid-column:span 2;display:flex;flex-direction:column;}
+.insp-asset-fld .form-select,.insp-asset-fld .form-control{min-width:0;}
+.insp-locked{background:var(--g2) !important;color:var(--t2) !important;cursor:not-allowed;}
+.insp-asset-note{grid-column:1 / -1;font-size:11.5px;color:var(--t3);}
+.insp-asset-error{grid-column:1 / -1;background:var(--red-d);border:1px solid var(--red);border-radius:8px;padding:8px 12px;font-size:12px;color:var(--red);}
+@media (max-width: 1100px){
+  .insp-header-grid{grid-template-columns:repeat(3,1fr);}
+  .insp-asset-fld{grid-column:span 2;}
+}
 .insp-header-grid .fld{display:flex;flex-direction:column;}
 .insp-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:4px;}
 .insp-table th,.insp-table td{border:1px solid var(--sep-strong);padding:6px 7px;vertical-align:middle;}
@@ -89,6 +98,9 @@ $cols = $is_matrix && is_array($template->columns) ? $template->columns : array(
     <input type="hidden" name="language" value="<?= $lang; ?>">
     <input type="hidden" name="record_id" value="<?= $editing && $record ? $record->id : ''; ?>">
     <input type="hidden" name="equipment_id" id="fld-equipment-id" value="<?= htmlspecialchars((string)($field('equipment_id'))); ?>">
+    <input type="hidden" name="fleet_number" id="fld-fleet" value="<?= htmlspecialchars($sel_fleet); ?>">
+    <input type="hidden" name="equipment_type" id="fld-type" value="<?= htmlspecialchars((string)$field('equipment_type')); ?>">
+    <input type="hidden" name="brand" id="fld-brand" value="<?= htmlspecialchars((string)$field('brand')); ?>">
 
     <!-- ══ HEADER FIELDS ══ -->
     <div class="insp-header-grid">
@@ -96,44 +108,98 @@ $cols = $is_matrix && is_array($template->columns) ? $template->columns : array(
         <input type="date" name="inspection_date" class="form-control" <?= $readonly?'disabled':''; ?>
           value="<?= htmlspecialchars((string)($record ? $record->inspection_date : date('Y-m-d'))); ?>"></div>
 
-      <div class="fld"><label class="form-label"><?= $L('Fleet Number','Numéro de flotte'); ?></label>
-        <input type="text" name="fleet_number" class="form-control" <?= $readonly?'disabled':''; ?>
-          value="<?= htmlspecialchars((string)($field('fleet_number'))); ?>"></div>
-
-      <div class="fld"><label class="form-label"><?= $L('Mobile Equipment Type','Type d’équipement mobile'); ?></label>
-        <?php if (!$readonly && !empty($equipment_list)): ?>
-        <select name="equipment_type" class="form-select" id="equip-type-select">
-          <option value=""><?= $L('— Select —','— Sélectionner —'); ?></option>
-          <?php foreach ($equipment_list as $eq): ?>
-            <option value="<?= htmlspecialchars((string)($eq->registration_no)); ?>"
-              data-id="<?= htmlspecialchars((string)($eq->id)); ?>"
-              data-smr="<?= htmlspecialchars((string)($eq->current_hours)); ?>"
+      <?php
+      /* ── Asset identification ───────────────────────────────────────────────
+         The fleet number is no longer typed: the operator picks a registered
+         asset, and the type, brand, S/N and model are copied from the asset
+         register into locked fields. The hidden inputs are what the server
+         reads, so the submitted record always carries the register's values.
+         Read-only records and edits of legacy rows keep plain text. */
+      $asset_mode   = (!$readonly && !empty($equipment_list));
+      $sel_equip_id = (int)$field('equipment_id');
+      $sel_fleet    = (string)$field('fleet_number');
+      $asset_error  = isset($asset_error) ? (string)$asset_error : '';
+      ?>
+      <div class="insp-asset-fld">
+        <label class="form-label" for="asset-select">
+          <?= $L('Asset (Fleet No.)','Actif (N° de flotte)'); ?>
+          <?php if ($asset_mode): ?><span class="req">*</span><?php endif; ?>
+        </label>
+        <?php if ($asset_mode): ?>
+        <select id="asset-select" class="form-select" required>
+          <option value=""><?= $L('— Select a registered asset —','— Sélectionner un actif enregistré —'); ?></option>
+          <?php foreach ($equipment_list as $eq):
+            $is_sel = ($sel_equip_id > 0 && (int)$eq->id === $sel_equip_id)
+                   || ($sel_equip_id <= 0 && $sel_fleet !== '' && (string)$eq->registration_no === $sel_fleet); ?>
+            <option value="<?= (int)$eq->id ?>"
+              data-fleet="<?= htmlspecialchars((string)$eq->registration_no); ?>"
+              data-type="<?= htmlspecialchars((string)(isset($eq->type_name) ? $eq->type_name : '')); ?>"
+              data-brand="<?= htmlspecialchars((string)(isset($eq->brand) ? $eq->brand : '')); ?>"
+              data-model="<?= htmlspecialchars((string)(isset($eq->model) ? $eq->model : '')); ?>"
+              data-sn="<?= htmlspecialchars((string)(isset($eq->serial_number) ? $eq->serial_number : '')); ?>"
+              data-smr="<?= htmlspecialchars((string)$eq->current_hours); ?>"
               data-km="<?= htmlspecialchars((string)(isset($eq->current_km) ? $eq->current_km : '')); ?>"
-              data-sn="<?= htmlspecialchars((string)($eq->serial_number)); ?>"
-              data-model="<?= htmlspecialchars((string)($eq->model)); ?>"
-              data-fleet="<?= htmlspecialchars((string)($eq->registration_no)); ?>"
-              <?= ($field('equipment_type') === $eq->registration_no) ? 'selected' : ''; ?>>
-              <?= htmlspecialchars((string)($eq->registration_no . ' — ' . $eq->brand . ' ' . $eq->model)); ?>
+              <?= $is_sel ? 'selected' : ''; ?>>
+              <?= htmlspecialchars(trim((string)$eq->registration_no . ' — ' . (string)(isset($eq->type_name) ? $eq->type_name : '') . ' ' . (string)(isset($eq->brand) ? $eq->brand : '') . ' ' . (string)(isset($eq->model) ? $eq->model : ''))); ?>
             </option>
           <?php endforeach; ?>
         </select>
         <?php else: ?>
-        <input type="text" name="equipment_type" class="form-control" <?= $readonly?'disabled':''; ?>
-          value="<?= htmlspecialchars((string)($field('equipment_type'))); ?>">
+        <input type="text" class="form-control" disabled
+          value="<?= htmlspecialchars($sel_fleet !== '' ? $sel_fleet : '—'); ?>">
         <?php endif; ?>
+      </div>
+
+      <div class="fld"><label class="form-label"><?= $L('Mobile Equipment Type','Type d’équipement mobile'); ?></label>
+        <input type="text" id="disp-type" class="form-control <?= $asset_mode?'insp-locked':''; ?>"
+          value="<?= htmlspecialchars((string)$field('equipment_type')); ?>"
+          <?= $asset_mode ? 'readonly tabindex="-1" aria-readonly="true"' : ($readonly?'disabled':''); ?>>
+      </div>
+
+      <div class="fld"><label class="form-label"><?= $L('Brand','Marque'); ?></label>
+        <input type="text" id="disp-brand" class="form-control <?= $asset_mode?'insp-locked':''; ?>"
+          value="<?= htmlspecialchars((string)$field('brand')); ?>"
+          <?= $asset_mode ? 'readonly tabindex="-1" aria-readonly="true"' : ($readonly?'disabled':''); ?>>
+      </div>
+
+      <div class="fld"><label class="form-label"><?= $L('Model','Modèle'); ?></label>
+        <input type="text" id="disp-model" class="form-control <?= $asset_mode?'insp-locked':''; ?>"
+          value="<?= htmlspecialchars((string)$field('model')); ?>"
+          <?= $asset_mode ? 'readonly tabindex="-1" aria-readonly="true"' : ($readonly?'disabled':''); ?>>
+      </div>
+
+      <div class="fld"><label class="form-label">S/N</label>
+        <input type="text" id="disp-sn" class="form-control <?= $asset_mode?'insp-locked':''; ?>"
+          value="<?= htmlspecialchars((string)$field('serial_number')); ?>"
+          <?= $asset_mode ? 'readonly tabindex="-1" aria-readonly="true"' : ($readonly?'disabled':''); ?>>
+        <input type="hidden" name="serial_number" id="fld-sn" value="<?= htmlspecialchars((string)$field('serial_number')); ?>">
       </div>
 
       <div class="fld"><label class="form-label"><?= htmlspecialchars((string)($L($template->meter_label_en, $template->meter_label_fr))); ?></label>
         <input type="text" name="smr" id="fld-smr" class="form-control" <?= $readonly?'disabled':''; ?>
           value="<?= htmlspecialchars((string)($field('smr'))); ?>"></div>
 
-      <div class="fld"><label class="form-label">S/N</label>
-        <input type="text" name="serial_number" id="fld-sn" class="form-control" <?= $readonly?'disabled':''; ?>
-          value="<?= htmlspecialchars((string)($field('serial_number'))); ?>"></div>
+      <input type="hidden" name="model" id="fld-model" value="<?= htmlspecialchars((string)$field('model')); ?>">
 
-      <div class="fld"><label class="form-label"><?= $L('Model','Modèle'); ?></label>
-        <input type="text" name="model" id="fld-model" class="form-control" <?= $readonly?'disabled':''; ?>
-          value="<?= htmlspecialchars((string)($field('model'))); ?>"></div>
+      <?php if ($asset_mode): ?>
+      <div class="insp-asset-note">
+        <?= $L(
+            'Type, brand, model and S/N are read from the registered asset and cannot be edited here. Only fleet numbers in the asset register can be inspected.',
+            'Le type, la marque, le modèle et le N° de série proviennent de l’actif enregistré et ne sont pas modifiables ici. Seuls les numéros de flotte du registre peuvent être inspectés.'
+        ); ?>
+      </div>
+      <?php elseif (!$readonly && empty($equipment_list)): ?>
+      <div class="insp-asset-error">
+        <?= $L(
+            'The asset register could not be loaded, so no asset can be selected. An inspection cannot be filed until it is available.',
+            'Le registre des actifs est indisponible : aucune inspection ne peut être enregistrée pour le moment.'
+        ); ?>
+      </div>
+      <?php endif; ?>
+
+      <?php if ($asset_error !== ''): ?>
+      <div class="insp-asset-error"><?= htmlspecialchars($asset_error); ?></div>
+      <?php endif; ?>
     </div>
 
     <!-- ══ CHECKLIST ══ -->
@@ -330,26 +396,61 @@ function pickTri(el, val) {
   else el.classList.add('sel-na');
 }
 
-/* Equipment auto-fill */
+/* Asset auto-fill — one source of truth for the machine header.
+   Picking a registered asset writes its fleet number, type, brand, model,
+   serial number and id into the (hidden) fields the server reads, so the
+   record can only ever be saved against an asset that exists. */
 (function(){
-  var sel = document.getElementById('equip-type-select');
+  var sel = document.getElementById('asset-select');
   if (!sel) return;
-  sel.addEventListener('change', function(){
+
+  var isKm = <?= ($template->meter_label_en === 'Km' || $template->meter_label_fr === 'Km') ? 'true' : 'false'; ?>;
+
+  function put(id, value) {
+    var el = document.getElementById(id);
+    if (el) el.value = value || '';
+  }
+  function show(id, value) {
+    var el = document.getElementById(id);
+    if (el) el.value = value || '';
+  }
+
+  function apply() {
     var opt = sel.options[sel.selectedIndex];
-    if (!opt || !opt.value) return;
-    var isKm = <?= ($template->meter_label_en === 'Km' || $template->meter_label_fr === 'Km') ? 'true' : 'false'; ?>;
-    var meterVal = isKm ? (opt.getAttribute('data-km') || opt.getAttribute('data-smr') || '') : (opt.getAttribute('data-smr') || '');
-    var smrInput = document.getElementById('fld-smr');
-    if (smrInput) smrInput.value = meterVal;
-    var snInput = document.getElementById('fld-sn');
-    if (snInput) snInput.value = opt.getAttribute('data-sn') || '';
-    var modelInput = document.getElementById('fld-model');
-    if (modelInput) modelInput.value = opt.getAttribute('data-model') || '';
-    var eqIdInput = document.getElementById('fld-equipment-id');
-    if (eqIdInput) eqIdInput.value = opt.getAttribute('data-id') || '';
-    var fleetInput = document.querySelector('input[name="fleet_number"]');
-    if (fleetInput && !fleetInput.value) fleetInput.value = opt.getAttribute('data-fleet') || '';
-  });
+    if (!opt) return;
+
+    var fleet = opt.getAttribute('data-fleet') || '';
+    var type  = opt.getAttribute('data-type')  || '';
+    var brand = opt.getAttribute('data-brand') || '';
+    var model = opt.getAttribute('data-model') || '';
+    var sn    = opt.getAttribute('data-sn')    || '';
+
+    put('fld-equipment-id', opt.value);
+    put('fld-fleet', fleet);
+    put('fld-type', type);
+    put('fld-brand', brand);
+    put('fld-model', model);
+    put('fld-sn', sn);
+
+    show('disp-type', type);
+    show('disp-brand', brand);
+    show('disp-model', model);
+    show('disp-sn', sn);
+
+    // The meter reading follows the asset's current meter, but is not typed
+    // over once the operator has entered this inspection's own reading.
+    var smr = document.getElementById('fld-smr');
+    if (smr && (!smr.dataset.touched || smr.value === '')) {
+      smr.value = isKm ? (opt.getAttribute('data-km') || opt.getAttribute('data-smr') || '')
+                       : (opt.getAttribute('data-smr') || '');
+    }
+  }
+
+  var smrInput = document.getElementById('fld-smr');
+  if (smrInput) smrInput.addEventListener('input', function () { smrInput.dataset.touched = '1'; });
+
+  sel.addEventListener('change', apply);
+  apply();
 })();
 
 /* ══ Draw-to-sign canvases (one per sign-off role) ══ */

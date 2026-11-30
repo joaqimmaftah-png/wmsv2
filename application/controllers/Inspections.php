@@ -6,6 +6,9 @@ class Inspections extends MY_Controller {
     public $Inspection_model;
     public $Equipment_model;
 
+    /** Cached `inspection_records` column probes (see _has_inspection_column). */
+    private $_inspection_columns = array();
+
     public function __construct() {
         parent::__construct();
         $this->load->model(array('Inspection_model', 'Equipment_model'));
@@ -344,6 +347,7 @@ class Inspections extends MY_Controller {
             'Checked Items',
             'Machine / Fleet ID',
             'Equipment Type',
+            'Brand',
             'Model',
             'Serial No',
             'Meter (SMR)',
@@ -381,6 +385,7 @@ class Inspections extends MY_Controller {
                 (int)$r->checked_count,
                 $this->_csv_guard($r->machine_label),
                 $this->_csv_guard($r->equipment_type),
+                $this->_csv_guard(isset($r->brand) ? $r->brand : ''),
                 $this->_csv_guard($r->model),
                 $this->_csv_guard($r->serial_number),
                 $this->_csv_guard($r->smr),
@@ -850,16 +855,30 @@ class Inspections extends MY_Controller {
             ? (isset($existing->mechanic_name) ? (string) $existing->mechanic_name : '')
             : $this->_logged_in_user_full_name();
 
+        // ── Asset identification (site review 2026-11 §2) ────────────────────
+        // An inspection must name a registered asset. The machine header is
+        // taken from the asset register, not from the form, so a submitted
+        // record can never disagree with the register and a fleet number that
+        // does not exist cannot be reported on.
+        $asset = $this->_resolve_inspection_asset($is_edit ? $existing : NULL);
+        if (is_string($asset)) {
+            $this->session->set_flashdata('error', $asset);
+            redirect($is_edit
+                ? 'inspections/edit/' . $record_id
+                : 'inspections/fill/' . $template->code . '/' . ($this->input->post('language', TRUE) === 'fr' ? 'fr' : 'en'));
+            return;
+        }
+
         $record = array(
             'template_id'      => $template_id,
             'language'         => $this->input->post('language', TRUE) === 'fr' ? 'fr' : 'en',
             'inspection_date'  => $this->input->post('inspection_date', TRUE) ?: date('Y-m-d'),
-            'fleet_number'     => $this->input->post('fleet_number', TRUE),
-            'equipment_type'   => $this->input->post('equipment_type', TRUE),
+            'fleet_number'     => $asset ? (string)$asset->registration_no : $this->input->post('fleet_number', TRUE),
+            'equipment_type'   => $asset ? (string)(isset($asset->type_name) ? $asset->type_name : '') : $this->input->post('equipment_type', TRUE),
             'smr'              => $this->input->post('smr', TRUE),
-            'serial_number'    => $this->input->post('serial_number', TRUE),
-            'model'            => $this->input->post('model', TRUE),
-            'equipment_id'     => $this->input->post('equipment_id', TRUE) ?: NULL,
+            'serial_number'    => $asset ? (string)$asset->serial_number : $this->input->post('serial_number', TRUE),
+            'model'            => $asset ? (string)$asset->model : $this->input->post('model', TRUE),
+            'equipment_id'     => $asset ? (int)$asset->id : ($this->input->post('equipment_id', TRUE) ?: NULL),
             'general_comments' => $this->input->post('general_comments', TRUE),
 
             'mechanic_name'    => $mechanic_name,
@@ -873,6 +892,10 @@ class Inspections extends MY_Controller {
 
             'status' => 'submitted',
         );
+
+        if ($asset && $this->_has_inspection_column('brand')) {
+            $record['brand'] = (string)$asset->brand;
+        }
 
         if (!$is_edit) {
             $record['created_by'] = $this->user_id;
@@ -1063,6 +1086,7 @@ class Inspections extends MY_Controller {
                 'inspection_date'  => $record->inspection_date,
                 'fleet_number'     => $record->fleet_number,
                 'equipment_type'   => $record->equipment_type,
+                'brand'            => isset($record->brand) ? $record->brand : '',
                 'smr'              => $record->smr,
                 'serial_number'    => $record->serial_number,
                 'model'            => $record->model,
@@ -1161,6 +1185,60 @@ class Inspections extends MY_Controller {
     }
 
     /** Resolve the authenticated user's display name for inspector attribution. */
+    /**
+     * Resolve the asset an inspection is filed against.
+     *
+     * Returns:
+     *   object  — the registered asset (header fields are copied from it)
+     *   NULL    — a legacy record being edited whose asset is no longer in the
+     *             register; its stored header is preserved verbatim
+     *   string  — a user-facing error message; nothing may be saved
+     *
+     * The asset is identified by `equipment_id`. A fleet number is accepted as
+     * a fallback (a form rendered before an asset id existed, or a scripted
+     * client) but it must match a registered asset exactly — an unknown fleet
+     * number is refused rather than stored.
+     */
+    private function _resolve_inspection_asset($existing = NULL) {
+        $equipment_id = (int)$this->input->post('equipment_id', TRUE);
+        $fleetRaw     = trim((string)$this->input->post('fleet_number', TRUE));
+
+        $asset = NULL;
+        if ($equipment_id > 0) {
+            $asset = $this->Equipment_model->get_by_id($equipment_id);
+        }
+        if (!$asset && $fleetRaw !== '') {
+            $asset = $this->Equipment_model->get_by_registration_no($fleetRaw);
+        }
+
+        if ($asset) return $asset;
+
+        // Editing a historic record that was never linked to an asset: keep
+        // whatever it stored instead of destroying evidence.
+        if ($existing && empty($existing->equipment_id) && $equipment_id <= 0) {
+            return NULL;
+        }
+
+        $fr = $this->input->post('language', TRUE) === 'fr';
+        if ($equipment_id > 0 || $fleetRaw !== '') {
+            return $fr
+                ? 'Enregistrement impossible : cet actif n’est pas dans le registre du parc. Sélectionnez un numéro de flotte enregistré.'
+                : 'Could not save: that asset is not in the equipment register. Select a registered fleet number.';
+        }
+        return $fr
+            ? 'Enregistrement impossible : sélectionnez l’actif inspecté (numéro de flotte enregistré).'
+            : 'Could not save: select the asset being inspected (a registered fleet number).';
+    }
+
+    /** Does this installation carry an optional inspection_records column? */
+    private function _has_inspection_column($column) {
+        if (!isset($this->_inspection_columns)) $this->_inspection_columns = array();
+        if (!array_key_exists($column, $this->_inspection_columns)) {
+            $this->_inspection_columns[$column] = $this->db->field_exists($column, 'inspection_records');
+        }
+        return $this->_inspection_columns[$column];
+    }
+
     private function _logged_in_user_full_name() {
         $user = $this->user_data;
         if (is_object($user)) {

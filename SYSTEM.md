@@ -331,6 +331,7 @@ lube_budget.lube_type_id                             → lube_types.id
 lube_consumption.{work_order_id, equipment_id, lube_type_id, recorded_by}
                                                      → work_orders / equipment / lube_types / users
 lube_specifications.{equipment_type_id, lube_type_id}→ equipment_types / lube_types
+materials.lube_type_id                               → lube_types.id (SET NULL; reference only)
 maintenance_plan_jobs.equipment_id                   → equipment.id (CASCADE)
 material_transactions.{material_id, created_by}      → materials / users
 pm_completions.{pm_schedule_id, work_order_id}       → pm_schedules / work_orders
@@ -415,9 +416,12 @@ not an audit log (24 h retention).
 
 **`equipment_types`** (21 rows) — `id AI`, `name NN`, `category`, `description`.
 
-**`equipment`** (116 rows) — the fleet register. `id AI`,
-`equipment_type_id NN →equipment_types`, `registration_no NN UQ` (fleet
-number, upper-cased on write), `legacy_code`, `machine_type`, `brand`,
+**`equipment`** (116 rows) — the fleet register and the **single upstream
+source** of machine identity (fleet number • type • brand • model • serial
+number). OEM fluid standards select on this identity and inspection records
+copy it, so the brand/model columns here are the only place it is authored.
+`id AI`, `equipment_type_id NN →equipment_types`, `registration_no NN UQ`
+(fleet number, upper-cased on write), `legacy_code`, `machine_type`, `brand`,
 `model`, `year`, `serial_number`, `frame_no`, `engine_model`,
 `engine_description`, `engine_serial`, `current_hours DECIMAL=0`,
 `current_km DECIMAL=0`, `meter_type ENUM(Hours,Kilometres)=Hours`,
@@ -570,8 +574,10 @@ UQ (`pm_schedule_id`, `material_id`).
 
 **`inspection_records`** — submitted inspections. `id AI`,
 `template_id NN →inspection_templates`, `language ENUM(en,fr)=en`,
-`inspection_date`, `fleet_number`, `equipment_type`, `smr`, `serial_number`,
-`model`, `equipment_id`, `general_comments`, four signatory blocks
+`inspection_date`, `fleet_number`, `equipment_type`, `brand` (0020; nullable,
+absent before it), `smr`, `serial_number`, `model`, `equipment_id →equipment`
+(the asset link that makes the record part of that machine's history),
+`general_comments`, four signatory blocks
 (`mechanic/supervisor/operator/prod_supervisor` × `_name`, `_signature` path,
 `_date`), `status ENUM(draft,submitted)=submitted` (the UI only ever writes
 `submitted`), `created_by`, timestamps.
@@ -660,6 +666,8 @@ passes a posted `force` flag), in which case the row is updated in place (§7.9)
 the inventory screen flags rows where the stored value disagrees),
 `min_stock`, `max_stock`, `unit_price_ugx`, `unit_price_usd`,
 `supplier_id`, `supplier_name`, `is_active NN=1`, `application`,
+`lube_type_id →lube_types` (0020; SET NULL — the OEM grade this line holds,
+**reference only**: choosing one moves no stock and writes no ledger row),
 `location`, `created_at`, `updated_at`. Stock columns are `INT` — **whole
 units only** everywhere (§7.5).
 
@@ -731,11 +739,16 @@ inventory), row counters (`total_rows`, `inserted/imported`, `updated`,
 `grade`, `unit=L`, `unit_cost=0`, `description`,
 `status ENUM(Active,Discontinued)=Active`.
 
-**`lube_specifications`** — recommended quantity per equipment **type**.
-`id AI`, `equipment_type_id NN →equipment_types`,
-`lube_type_id NN →lube_types`, `recommended_qty NN`,
-`service_interval_hours`, `notes`. (No unique key — duplicates possible;
-`Lubricant_model::get_spec()` effectively takes one row.)
+**`lube_specifications`** — the OEM fluid standard for an equipment **class,
+brand or model** (see §7.8). `id AI`, `equipment_type_id NN →equipment_types`,
+`brand NN=''` and `model NN=''` (empty string = "applies to the whole scope
+below it", never `NULL`, so the unique key works), `lube_type_id NN →lube_types`,
+`recommended_qty NN`, `service_interval_hours`, `notes`; UQ
+`uq_lube_spec_scope` (`equipment_type_id`,`brand`,`model`,`lube_type_id`) plus
+`idx_lube_spec_eq_lube` (`equipment_type_id`,`lube_type_id`) for the per-class
+reads. One row per scope/fluid pair — saving an existing pair updates it.
+Migration 0020 replaced the old two-column key `uq_lube_spec_eq_lube`, and the
+model tolerates a database that has not run it yet (`has_model_scope()`).
 
 **`lube_consumption`** — `id AI`, `work_order_id →work_orders` (written by
 the work-order oil-line sync as well as the Lubricants screen),
@@ -915,8 +928,19 @@ A machine whose meter basis for judging PM currency is stale is reported as
 - The create/edit forms write `current_hours`/`current_km` **directly**
   (master-data entry); all *operational* meter changes go through the meter
   writer (§7.3). The detail page shows WO history (20), PM schedules, spec
-  sheet, and 30-day KPIs from `Kpi_engine_model`
+  sheet, OEM fluid specifications (the standards resolved for this machine's
+  type/brand/model — read-only; editable on Lubricants → Specifications by
+  roles 1/3), and 30-day KPIs from `Kpi_engine_model`
   (availability/MTTR/MTBF/downtime/breakdowns/target/variance).
+- **The register is the upstream source.** `equipment` holds Fleet number,
+  type, brand, model and serial number; nothing downstream re-authors them.
+  OEM specifications *select* a machine's type/brand/model (§7.8), inspections
+  *copy* them onto the record at submission (§7.4), and inventory links a grade
+  by reference only. A correction made here therefore flows to both modules:
+  specifications resolve against the new brand/model on the next read, and new
+  inspections snapshot the corrected values. Already-submitted inspections and
+  consumption rows keep the values they were filed with, because they are the
+  historical record of what was on the machine that day.
 - Equipment `status` automation (§17): every work-order path that changes
   status — create, edit and the quick status form — runs
   `Workorders::_sync_equipment_status()`. A corrective WO puts the machine in
@@ -968,7 +992,28 @@ bilingual EN/FR; the UI language is kept in the session). Two layouts:
 JSON, keeps existing signatures when a signatory doesn't re-sign, attributes
 new records to the signed-in inspector (edits preserve the original), records
 the SMR as a meter reading when equipment is linked, and then runs the defect
-engine. Templates are seed/dump data *and* editable from Inspections →
+engine.
+
+*Asset-linked header.* The machine is **chosen**, never typed: the form's fleet
+field is a `<select>` of `equipment` rows (active/non-retired) carrying the
+register's type, brand, model and serial number as `data-*`, and the visible
+header fields are `readonly` mirrors of hidden inputs. With no registered
+assets the form is blocked with an explanation instead of falling back to free
+text. On save, `Inspections::_resolve_inspection_asset()` resolves the posted
+`equipment_id` (falling back to the fleet number via
+`Equipment_model::get_by_registration_no()`) and **overwrites** `fleet_number`,
+`equipment_type`, `brand`, `model`, `serial_number` from the register; an
+unresolvable asset redirects back with a bilingual error and nothing is
+written, so a record can never reference a fleet number the register does not
+know. `brand` is written only when the column exists (`_has_inspection_column()`,
+cached per request) so the form still saves on a database that has not run
+0020. A legacy record edited with no `equipment_id` keeps its stored header
+rather than being re-derived. `Inspection_model::get_register_dataset()`
+resolves the same fields for the register/export, preferring the live asset
+row over the stored snapshot (falling back to the snapshot when the record has
+no asset) — the same precedence in one place, used by the list, the CSV and
+the PDF. Both exports carry Brand (Date, Fleet, Type, Brand, Model, S/N,
+Meter). Templates are seed/dump data *and* editable from Inspections →
 Manage Templates (supervisors): the editor creates/edits/deletes a template
 and its bilingual rows, refuses invalid codes/layouts, keeps rows that a
 submitted record references, and only deletes a template with zero records.
@@ -1143,14 +1188,44 @@ Answers "which pending jobs can proceed now that parts arrived?".
 
 ### 7.8 Lubricants
 
-- Recording consumption (roles 1/3): looks up the spec by the machine's
-  equipment **type** + lube type; stores `recommended_qty` and
-  `variance = used − recommended` (NULLs when no spec). No stock is decremented
-  — lubricants are not linked to `materials`.
+**OEM fluid standard (scope).** A specification row is addressed by
+(equipment **type**, **brand**, **model**, fluid). The three scope levels are
+the same everywhere, and an empty scope column means "all of the level below":
+
+| Brand | Model | Applies to | Shown as |
+| --- | --- | --- | --- |
+| `CAT` | `745` | CAT 745 only | `CAT 745` |
+| `CAT` | `''`  | every CAT model in the class | `CAT (all models)` |
+| `''`  | `XDA45` | that model on any brand | `All brands · XDA45` |
+| `''`  | `''`  | the whole class (pre-0020 behaviour) | `Class default` |
+
+`Lubricant_model::get_spec($type,$lube,$brand,$model)` resolves the most
+specific match in that order and `get_specs_for_equipment()` returns one row
+per **Active** fluid with its `scope` (`model`/`brand`/`class`) and label, so a
+machine is never shown two competing quantities for one fluid. Scope keys are
+normalised by `clean_scope_key()` (trim, collapse spaces, upper-case) on write
+*and* on read, so ` cat `, `Cat` and `CAT` are one brand. A model without a
+brand is refused by the screen: it would apply to every maker's rendition of
+that model. Every existing type-only calculation keeps its meaning because the
+empty/empty row is still the class default.
+
+- Recording consumption (roles 1/3): looks up the standard by (type, brand,
+  model, fluid) — the machine's brand/model come from `equipment`; stores
+  `recommended_qty` and `variance = used − recommended` (NULLs when no
+  standard). No stock is decremented and no ledger entry is written:
+  lubricants remain **outside** `materials` (§7.6).
+- Inventory reference (0020): `materials.lube_type_id` nominates the
+  manufacturer-approved grade a stock line holds (`materials/item_form.php`,
+  fluid-grade dropdown). It is a **reference only** — picking a grade never
+  moves stock, never writes `material_transactions` and never changes the issue
+  ledger. The specification register shows the stock lines for each grade
+  ("In stock: …"), which is what lets a storekeeper check the OEM grade before
+  issuing. Deleting a grade sets the reference to NULL (`ON DELETE SET NULL`).
 - Requirement model (`get_pm_driven_requirement(from,to,avg_daily_hrs=20)`):
   for each Active PM schedule due in the window — by `next_due_date`, or for
   Hours-intervals by projecting `(next_due_hours − current_hours) ÷ 20 h/day`
-  from today — add every lube spec of that machine's type once. Compliance =
+  from today — add that machine's resolved standard for each Active fluid
+  once (model row first, then brand, then class; never two for one fluid). Compliance =
   required vs Σ `lube_consumption` in the window (variance and %); yearly
   rollup repeats per month. The 20 h/day projection is a hard-coded default
   parameter, not a setting.
@@ -1564,6 +1639,24 @@ extension columns + `equipment_specs`, forecast tables
 PM `standard_hours`), maintenance-plan jobs + `preferred_weekday`,
 `login_attempts`, goods receipts + movement `import_key` uniqueness,
 backlog closure/inspection-link columns, and `security_events`.
+
+Migration **0020** adds its own probes, each cached for the request:
+
+- `Lubricant_model::has_model_scope()` — `lube_specifications.{brand,model}`.
+  Until they exist every read falls back to the class-wide row and the
+  specification editor hides the scope inputs, so lubricants keep working
+  exactly as before.
+- `Materials_model::has_lube_link()` — `materials.lube_type_id`. Absent, the
+  item form omits the fluid-grade select and saves the rest of the item.
+- `Inspections::_has_inspection_column('brand')` — `inspection_records.brand`.
+  Absent, the save simply does not write the brand snapshot; the rest of the
+  asset-linked header is stored in columns that have always existed.
+
+`scripts/migrate.php --verify` asserts 0020's end state (both scope columns,
+`uq_lube_spec_scope` present, `uq_lube_spec_eq_lube` gone, `inspection_records.brand`,
+`materials.fk_mat_lube_type`, and the ledger checksum) so a half-applied
+migration cannot pass as healthy.
+
 **To verify at runtime** for any database other than the shipped dump.
 
 ## 14. File storage
@@ -1666,6 +1759,10 @@ the rules each one follows are stated in §7 and in the code comments.
 | Leave | Approval writes attendance rows (and reverting removes only those); balances per type shown on the request and profile pages; overlap refused | `Team_model::apply_leave_to_attendance/revert_leave_attendance/get_leave_balance` |
 | Templates (inspections) | Supervisor template editor: create/edit/delete, EN/FR names, compliance or matrix layout, item rows, usage counts; delete only at zero records | `Inspections::templates/template_edit/template_delete`, `Inspection_model::save_template/delete_template` |
 | PM completions | Mark Done records the meter reading and the optional same-machine work order in `pm_completions.work_order_id` | `Pm::complete`, `views/maintenance/pm_planner.php` |
+| OEM fluid standards (0020) | A standard is scoped by equipment type **and** brand **and** model, with the class-wide row still the default; resolution picks the most specific row per fluid and never shows two; the register shows each standard's scope and the stock lines holding that grade | `Lubricant_model::{get_spec,get_specs_for_equipment,find_scope_spec,has_model_scope}`, `Lubricants::specifications`, `views/lubricants/specifications.php` |
+| Inventory ↔ fluid reference (0020) | A material line may nominate the OEM grade it holds; reference only — no stock movement, no ledger entry — and the specification register reads it back as "In stock" evidence | `Materials_model::{LUBE_LINK_FIELD,has_lube_link}`, `Materials::_lube_type_options`, `views/materials/item_form.php` |
+| Asset-linked inspections (0020) | Fleet number is a picker over the register (blocked, not typed, when the register is empty); the header's type/brand/model/serial come from the asset and are re-derived server-side on save, with unknown assets refused; the record keeps `equipment_id` and shows brand in list, CSV and PDF | `Inspections::{fill,save,_resolve_inspection_asset}`, `Inspection_model::get_register_dataset`, `views/inspections/{fill,index}.php` |
+| Machine OEM sheet | The equipment detail page lists the fluids resolved for that machine's type/brand/model | `Equipment::detail`, `views/maintenance/equipment_view.php` |
 
 Two previously-unused paths are live now: `uploads/documents/` stores
 certification documents, and `Workorder_model::get_lube_consumption()` is

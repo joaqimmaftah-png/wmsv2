@@ -36,6 +36,11 @@ jobs:
       - name: Run shared-layout & page-title regression checks
         run: node tests/page_titles.js
 
+      - name: Run OEM standard & asset-link regression checks
+        run: |
+          node tests/lubricant_masters_ux.js
+          node tests/asset_inspection_ux.js
+
       - name: Run navigation shell structural checks
         run: |
           node --check assets/js/navigation.js
@@ -118,6 +123,35 @@ jobs:
             DELETE FROM schema_migrations WHERE version='0019';
           "
           php scripts/migrate.php --verify
+
+      - name: Verify 0020 upgrades an existing database without touching its standards
+        env:
+          WMS_DB_HOST: 127.0.0.1
+          WMS_DB_PORT: 3306
+          WMS_DB_USER: root
+          WMS_DB_PASS: ${{ matrix.root_pass }}
+          WMS_DB_NAME: wms_fresh
+        run: |
+          # Disposable fresh schema: simulate an installation that applied 0019
+          # (class-wide standards only) before 0020 was released.
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
+            DROP INDEX uq_lube_spec_scope ON lube_specifications;
+            ALTER TABLE lube_specifications ADD UNIQUE INDEX uq_lube_spec_eq_lube (equipment_type_id, lube_type_id);
+            ALTER TABLE lube_specifications DROP COLUMN brand, DROP COLUMN model;
+            ALTER TABLE inspection_records DROP COLUMN brand;
+            ALTER TABLE materials DROP FOREIGN KEY fk_mat_lube_type, DROP COLUMN lube_type_id;
+            INSERT INTO lube_specifications (equipment_type_id, lube_type_id, recommended_qty, service_interval_hours, notes)
+            VALUES (11, 1, 28.00, 250, 'Existing class-wide standard');
+            DELETE FROM schema_migrations WHERE version='0020';
+          "
+          php scripts/migrate.php --verify
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
+            SELECT IF(COUNT(*) = 1 AND MIN(recommended_qty) = 28.00 AND MIN(brand) = '' AND MIN(model) = '',
+                      'kept', 'REWRITTEN') AS standard_preserved
+              FROM lube_specifications WHERE equipment_type_id = 11 AND lube_type_id = 1;
+          " | grep -q kept
+          # A second application must be a no-op.
+          php scripts/migrate.php --force --verify
 
       - name: Verify standalone `migrate.php --verify` applies pending migrations & merges stale duplicates
         env:

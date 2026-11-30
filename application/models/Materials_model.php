@@ -52,6 +52,15 @@ class Materials_model extends CI_Model {
         'supplier_id', 'supplier_name',
     );
 
+    /**
+     * Reference column added by 0020: the fluid grade an inventory line holds.
+     * Lubricants have their own module (`lube_types` / `lube_consumption`) and
+     * are not stock items, so this is a link for reporting and OEM-standard
+     * cross-reference only — it never moves stock and is never written by the
+     * stock helpers.
+     */
+    const LUBE_LINK_FIELD = 'lube_type_id';
+
     /** Movement columns added by 007 (Sortie / Receipts registers). */
     const MOVEMENT_FIELDS = array(
         'txn_date', 'reference_no', 'allocation_type', 'equipment_id',
@@ -59,9 +68,10 @@ class Materials_model extends CI_Model {
         'qty_approved', 'unit_price', 'currency', 'source',
     );
 
-    /** Cached results of the two schema probes. */
+    /** Cached results of the schema probes. */
     protected $_has_extended = null;
     protected $_has_movement = null;
+    protected $_has_lube_link = null;
 
     /** Stock columns (never written without going through the stock helpers). */
     const STOCK_FIELDS = array('initial_stock', 'qty_received', 'qty_sortie', 'final_qty');
@@ -816,6 +826,11 @@ class Materials_model extends CI_Model {
         foreach (self::MASTER_FIELDS as $f) {
             if (array_key_exists($f, $data)) $out[$f] = $data[$f];
         }
+        if ($this->has_lube_link() && array_key_exists(self::LUBE_LINK_FIELD, $data)) {
+            $link = $data[self::LUBE_LINK_FIELD];
+            $out[self::LUBE_LINK_FIELD] = ($link === '' || $link === null || (int)$link <= 0)
+                ? NULL : (int)$link;
+        }
         if ($this->has_extended_fields()) {
             foreach (self::EXTENDED_FIELDS as $f) {
                 if (!array_key_exists($f, $data)) continue;
@@ -836,6 +851,18 @@ class Materials_model extends CI_Model {
                 && $this->db->field_exists('min_stock', 'materials');
         }
         return $this->_has_extended;
+    }
+
+    /**
+     * Does the catalogue carry the fluid-grade reference from 0020?
+     * Probed once per request; the form omits the control when it does not.
+     */
+    public function has_lube_link() {
+        if ($this->_has_lube_link === null) {
+            $this->_has_lube_link = $this->_table_ok()
+                && $this->db->field_exists(self::LUBE_LINK_FIELD, 'materials');
+        }
+        return $this->_has_lube_link;
     }
 
     /** Does `material_transactions` carry the register columns from 007? */

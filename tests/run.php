@@ -388,7 +388,7 @@ check('Schema: seeds all 630 inspection_items', strpos($schemaSql, 'INSERT IGNOR
 
 $migFiles = glob(__DIR__ . '/../database/migrations/[0-9][0-9][0-9][0-9]_*.sql');
 sort($migFiles, SORT_STRING);
-is_same('Migrations: all 19 ordered SQL migrations present (0001..0019)', 19, count($migFiles));
+is_same('Migrations: all 20 ordered SQL migrations present (0001..0020)', 20, count($migFiles));
 foreach ($migFiles as $mf) {
     $bn  = basename($mf);
     $sum = hash_file('sha256', $mf);
@@ -418,6 +418,120 @@ check('Sick-shift cover: absent/date unique, candidate index and linked Off-day 
     strpos($coverSql, 'UNIQUE KEY `uq_wpc_absent_date` (`absent_user_id`,`work_date`)') !== FALSE
     && strpos($coverSql, 'KEY `idx_wpc_cover_date` (`cover_user_id`,`work_date`,`status`)') !== FALSE
     && strpos($coverSql, 'FOREIGN KEY (`extra_day_id`) REFERENCES `workforce_plan_extra_days`') !== FALSE);
+$oemSql = file_get_contents(__DIR__ . '/../database/migrations/0020_oem_model_specs_and_asset_inspections.sql');
+check('OEM standards (0020): baseline includes the additive DDL before its ledger entry',
+    strpos($schemaSql, trim($oemSql)) !== FALSE
+    && strpos($schemaSql, '`brand` varchar(100) NOT NULL DEFAULT \'\'')
+        < strpos($schemaSql, "'0020', '0020_oem_model_specs_and_asset_inspections.sql'"));
+check('OEM standards (0020): the class-wide unique key gives way to a scoped one',
+    strpos($oemSql, 'DROP INDEX `uq_lube_spec_eq_lube`') !== FALSE
+    && strpos($oemSql, 'ADD UNIQUE INDEX `uq_lube_spec_scope` (`equipment_type_id`,`brand`,`model`,`lube_type_id`)') !== FALSE
+    && strpos($oemSql, 'ADD INDEX `idx_lube_spec_eq_lube` (`equipment_type_id`,`lube_type_id`)') !== FALSE);
+check('OEM standards (0020): every ALTER is guarded, so a re-run is a no-op',
+    substr_count($oemSql, 'information_schema') === substr_count($oemSql, 'SET @_wms_ddl := IF('));
+check('Asset inspections (0020): brand snapshot column and the fluid reference on materials',
+    strpos($oemSql, 'ALTER TABLE `inspection_records` ADD COLUMN `brand`') !== FALSE
+    && strpos($oemSql, 'ALTER TABLE `materials` ADD COLUMN `lube_type_id`') !== FALSE
+    && strpos($oemSql, 'REFERENCES `lube_types` (`id`) ON DELETE SET NULL') !== FALSE);
+check('OEM standards (0020): a NULL scope left by an older restore is normalised to the blank default',
+    strpos($oemSql, "UPDATE `lube_specifications` SET `brand` = '' WHERE `brand` IS NULL") !== FALSE
+    && strpos($oemSql, "UPDATE `lube_specifications` SET `model` = '' WHERE `model` IS NULL") !== FALSE);
+check('Asset inspections (0020): brand is back-filled only from a resolvable linked asset',
+    strpos($oemSql, 'INNER JOIN `equipment` e ON e.`id` = ir.`equipment_id`') !== FALSE
+    && strpos($oemSql, "ir.`brand` IS NULL OR ir.`brand` = ''") !== FALSE);
+check('Security (K-02): 0020 never embeds staff accounts, sessions or catalogue data',
+    strpos($oemSql, 'INSERT INTO `users`') === FALSE
+    && strpos($oemSql, 'INSERT INTO `ci_sessions`') === FALSE
+    && strpos($oemSql, 'INSERT INTO `materials`') === FALSE);
+
+/* ── OEM standard resolution (Lubricant_model) ─────────────────────────────
+   The survey asked for brand+model standards with the class quantity kept as
+   the default. The resolver is pure logic over the rows it is given, so it is
+   exercised here with a fake query builder. */
+if (!class_exists('CI_Model')) {
+    #[AllowDynamicProperties]
+    class CI_Model {
+        public function __construct() {}
+        public function __get($key) {
+            $ci = get_instance();
+            return isset($ci->$key) ? $ci->$key : NULL;
+        }
+    }
+}
+require_once __DIR__ . '/../application/models/Lubricant_model.php';
+
+class WmsSpecRows {
+    public function __construct(private array $rows) {}
+    public function result() {
+        return array_map(function ($r) { return (object)$r; }, $this->rows);
+    }
+    public function row() { return $this->rows ? (object)$this->rows[0] : NULL; }
+}
+class WmsSpecDb {
+    public $rows = array();
+    public $same = TRUE;   // simulate a pre-0020 schema
+    private $where = array();
+    public function table_exists($t) { return TRUE; }
+    public function field_exists($f, $t) { return $this->same; }
+    public function select($s, $escape = NULL) { return $this; }
+    public function join($t, $c, $type = '') { return $this; }
+    public function where($a, $b = NULL) { $this->where[$a] = $b; return $this; }
+    public function order_by($a, $b = NULL) { return $this; }
+    public function from($t) { return $this; }
+    /** Equality filtering, so a mocked read matches what the SQL would return. */
+    public function get($t = NULL) {
+        $rows = $this->rows;
+        foreach ($this->where as $column => $value) {
+            // Queries name columns with their table alias (`ls.equipment_type_id`).
+            $dot = strrpos($column, '.');
+            if ($dot !== FALSE) $column = substr($column, $dot + 1);
+            $rows = array_values(array_filter($rows, function ($row) use ($column, $value) {
+                return (string)(isset($row[$column]) ? $row[$column] : '') === (string)$value;
+            }));
+        }
+        $this->where = array();
+        return new WmsSpecRows($rows);
+    }
+}
+$specDb = new WmsSpecDb();
+$lubeModel = new Lubricant_model();
+$lubeModel->db = $specDb;
+
+$specDb->rows = array(
+    array('id' => 1, 'equipment_type_id' => 11, 'brand' => '', 'model' => '', 'lube_type_id' => 1, 'recommended_qty' => 28, 'unit' => 'L', 'lube_status' => 'Active'),
+    array('id' => 2, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745', 'lube_type_id' => 1, 'recommended_qty' => 32, 'unit' => 'L', 'lube_status' => 'Active'),
+    array('id' => 3, 'equipment_type_id' => 11, 'brand' => 'XCMG', 'model' => '', 'lube_type_id' => 1, 'recommended_qty' => 30, 'unit' => 'L', 'lube_status' => 'Active'),
+    array('id' => 4, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '740', 'lube_type_id' => 1, 'recommended_qty' => 31, 'unit' => 'L', 'lube_status' => 'Active'),
+);
+$cat745 = $lubeModel->get_spec(11, 1, 'CAT', '745');
+is_same('OEM: the brand+model standard wins over every other scope', 2, (int)$cat745->id);
+$cat740 = $lubeModel->get_spec(11, 1, 'cat', ' 740 ');
+is_same('OEM: brand/model matching ignores case and padding', 4, (int)$cat740->id);
+$catUnknown = $lubeModel->get_spec(11, 1, 'CAT', '999');
+is_same('OEM: a CAT model with no row of its own falls back to the class default', 1, (int)$catUnknown->id);
+$xcmg = $lubeModel->get_spec(11, 1, 'XCMG', 'XDA45');
+is_same('OEM: a brand-wide row governs every model of that brand', 3, (int)$xcmg->id);
+$noBrand = $lubeModel->get_spec(11, 1, '', '');
+is_same('OEM: an asset with no brand resolves the class default only', 1, (int)$noBrand->id);
+
+$rowsForCat745 = $lubeModel->get_specs_for_equipment(11, 'CAT', '745');
+is_same('OEM: one standard per fluid is applied to a machine', 1, count($rowsForCat745));
+is_same('OEM: the applied standard is the model-specific one', 2, (int)$rowsForCat745[0]['spec']->id);
+$rowsForXcmg = $lubeModel->get_specs_for_equipment(11, 'XCMG', 'XDA45');
+is_same('OEM: a brand-wide standard applies to a model without its own row', 3, (int)$rowsForXcmg[0]['spec']->id);
+$rowsForeign = $lubeModel->get_specs_for_equipment(11, 'VOLVO', 'A60');
+is_same('OEM: another maker\'s model standard never leaks onto an unrelated machine', 1, (int)$rowsForeign[0]['spec']->id);
+
+// A database that has not run 0020 yet: a fresh model, because the probe is
+// cached per request (which is what keeps the screens to one lookup).
+$specDb->same = FALSE;
+$legacyModel = new Lubricant_model();
+$legacyModel->db = $specDb;
+is_same('OEM: a pre-0020 database still resolves a standard (no scope columns)',
+    1, (int)$legacyModel->get_spec(11, 1, 'CAT', '745')->id);
+is_same('OEM: a pre-0020 database lists every class standard unfiltered', 4,
+    count($legacyModel->get_specs_for_equipment(11, 'CAT', '745')));
+
 check('Schema: users table defines optional `site` column and timesheet signatory settings without sample dates',
     strpos($schemaSql, '`site` varchar(100) DEFAULT NULL') !== FALSE
     && strpos($schemaSql, "'timesheet_prepared_by'") !== FALSE
@@ -888,6 +1002,9 @@ $annualRead->rows = array(
 );
 get_instance()->db = $annualRead;
 $annualPlan = new Workforce_plan_model();
+// CI_Model resolves $this->db through the application instance; the fake is
+// shared here exactly as the later Timesheet cases do it.
+$annualPlan->db = $annualRead;
 $staffDays = $annualPlan->days('2026-12-30', '2027-01-02', array(11, 12, 13));
 is_same('Annual projection: approved historical leave overrides the same published base shift',
     'Sick Leave', $staffDays[11]['2026-12-31']['leave_type']);
@@ -3331,6 +3448,10 @@ class LubricantBoardFakeDB {
         $this->budgets     = $budgets;
     }
 
+    /** The scoped-standard probe (0020); the fixture below is a scoped table. */
+    public function table_exists($t) { return (string)$t === 'lube_specifications'; }
+    public function field_exists($f, $t) { return in_array($f, array('brand', 'model'), TRUE); }
+
     public function select($s, $escape = NULL) { return $this; }
     public function from($t) { $this->fromTable = (string)$t; return $this; }
     public function join($t, $c, $type = '') { return $this; }
@@ -3356,7 +3477,7 @@ $fakeLubeTypes = array(
     (object)array('id' => 2, 'name' => 'Hydraulic<script>alert(11)</script>', 'grade' => 'ISO 46', 'category' => 'Hydraulic Oil', 'unit' => 'L', 'unit_cost' => 680.00, 'description' => 'AW 46', 'status' => 'Active'),
 );
 $fakeLubeSpecs = array(
-    (object)array('id' => 1, 'equipment_type_id' => 1, 'lube_type_id' => 1, 'type_name' => 'Excavator', 'lube_name' => 'Engine Oil', 'lube_grade' => '15W-40', 'unit' => 'L', 'recommended_qty' => 28.0, 'service_interval_hours' => 250, 'notes' => 'Sump'),
+    (object)array('id' => 1, 'equipment_type_id' => 1, 'brand' => '', 'model' => '', 'lube_type_id' => 1, 'type_name' => 'Excavator', 'lube_name' => 'Engine Oil', 'lube_grade' => '15W-40', 'unit' => 'L', 'recommended_qty' => 28.0, 'service_interval_hours' => 250, 'notes' => 'Sump', 'lube_status' => 'Active'),
 );
 $curYm = date('Y-m');
 $fakeLubeSchedules = array();
@@ -3365,6 +3486,8 @@ for ($pi = 1; $pi <= 300; $pi++) {
         'id'                => $pi,
         'equipment_id'      => $pi,
         'equipment_type_id' => 1,
+        'brand'             => 'CAT',
+        'model'             => '320',
         'interval_type'     => 'Hours',
         'next_due_date'     => $curYm . '-15',
         'next_due_hours'    => 1250,

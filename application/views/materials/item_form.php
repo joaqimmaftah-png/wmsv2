@@ -128,7 +128,7 @@ $final = $init + $recv - $iss;
     </div>
 
     <div class="sec-head">Location &amp; Application</div>
-    <div class="form-grid cols-2" style="margin-bottom:28px;">
+    <div class="form-grid cols-2" style="margin-bottom:<?= !empty($has_lube_link) && !empty($lube_types) ? '16px' : '28px' ?>;">
       <div>
         <label class="form-label">Storage Location</label>
         <input type="text" name="location" class="form-control" maxlength="100"
@@ -142,6 +142,28 @@ $final = $init + $recv - $iss;
           placeholder="e.g. ENGINE, HYDRAULIC, ALL">
       </div>
     </div>
+
+    <?php if (!empty($has_lube_link) && !empty($lube_types)):
+      $cur_lube = isset($item->lube_type_id) ? (int)$item->lube_type_id : 0; ?>
+    <div class="form-grid cols-2" style="margin-bottom:28px;">
+      <div class="col-2">
+        <label class="form-label">Fluid Grade (OEM reference)</label>
+        <select name="lube_type_id" class="form-select">
+          <option value="">— Not a fluid line / no grade —</option>
+          <?php foreach ($lube_types as $lt): ?>
+          <option value="<?= (int)$lt->id ?>" <?= $cur_lube === (int)$lt->id ? 'selected' : '' ?>>
+            <?= htmlspecialchars((string)$lt->name) ?><?= $lt->grade ? ' (' . htmlspecialchars((string)$lt->grade) . ')' : '' ?> — <?= htmlspecialchars((string)$lt->unit) ?>
+          </option>
+          <?php endforeach; ?>
+        </select>
+        <div class="cs" style="margin-top:4px;">
+          Optional. Links this stock line to a catalogued lubricant grade so the OEM
+          specifications can show which item supplies it. Fluid quantities themselves are
+          recorded in <a href="<?= base_url('lubricants') ?>">Lubricants</a>, not as stock issues.
+        </div>
+      </div>
+    </div>
+    <?php endif; ?>
 
     <?php if (!empty($has_extended)): ?>
     <div class="sec-head">Re-order Control &amp; Price</div>

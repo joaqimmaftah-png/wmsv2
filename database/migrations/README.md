@@ -48,6 +48,39 @@ Migrations are tracked in `schema_migrations`. Most additive migrations are re-r
 | `0017` | `0017_user_blacklist_and_delete.sql` | Adds Blacklisted user status and attributable blacklist audit fields (ledger-only after first application) |
 | `0018` | `0018_annual_workforce_plan.sql` | Adds year Draft/Published status, worker/date Shift/Off/Holiday bases, supervisor-planned leave, Off-day extra-work settlement, audit events and in-app reminder defaults |
 | `0019` | `0019_sick_shift_cover.sql` | Adds supervisor-approved sick Shift cover, Off-day call-in linkage, worker-availability attestation and auditable cancellation; does not rewrite the annual plan or attendance |
+| `0020` | `0020_oem_model_specs_and_asset_inspections.sql` | Scopes OEM fluid standards by brand + model (class-wide rows stay the default), lets a stock line reference the grade it holds, and records the asset's brand on inspection records; no existing standard, quantity or balance is rewritten |
+
+### OEM standards & asset-linked inspections rollout (0020)
+
+1. Back up the database and run `php scripts/migrate.php --verify`. Every `ALTER`
+   is guarded through `information_schema`, the old unique key
+   `uq_lube_spec_eq_lube` is dropped only if present, and re-running the file is
+   a no-op — `--force` is safe. The application tolerates a database that has
+   **not** been migrated (the scope inputs hide, the fluid-grade select hides,
+   and the inspection brand snapshot is skipped), so code can be deployed before
+   or after the SQL.
+2. Semantic effect on existing data: **none**. Existing specification rows keep
+   their quantity and receive `brand=''`/`model=''`, which is exactly the
+   class-wide scope they already meant, so every PM/forecast/budget/compliance
+   calculation returns the same numbers. `inspection_records.brand` is
+   back-filled only for records already linked to an `equipment` row; unlinked
+   legacy records keep `NULL`.
+3. After migration, open **Lubricants → Specifications** and add model-level
+   rows for the machines whose OEM manual differs from the class (e.g.
+   *ADT · CAT · 745 · Engine Oil*, *ADT · XCMG · XDA45 · Hydraulic Oil*). A row
+   with a brand and an empty model covers every model of that brand; a row with
+   both empty remains the class default. The most specific row wins and only one
+   row per (type, brand, model, fluid) can exist.
+4. Optionally nominate the grade each stock line holds in **Inventory → item
+   form** (fluid-grade dropdown). This is a reference for the storekeeper; it
+   moves no stock and writes no ledger row.
+5. The inspection form now lists registered assets only. Confirm the fleet
+   register is complete before the first inspection round: an unavailable
+   register blocks the form rather than allowing a typed fleet number.
+6. On a disposable copy, exercise the CI migration job
+   (`.github/workflows/tests.yml`) which reverts a fresh schema to the pre-0020
+   shape, re-applies 0020, asserts the existing standard survived untouched and
+   then re-runs `--force` to prove idempotency.
 
 ### Sick-shift cover rollout (0019)
 
@@ -124,7 +157,7 @@ php scripts/migrate.php --verify
 
 1. **Continuous Integration (`.github/workflows/tests.yml`)** — runs automatically on every `push` and `pull_request`:
    - Lints all `.php` files and runs `php tests/backlog_workflow.php` and `php tests/run.php` across **PHP 8.2, 8.3, and 8.4**
-   - Tests fresh `schema.sql` load, incremental migration `0019`, repeatable migrations through `0019` (skipping the ledger-only `0017` on force), and live authenticated HTTP + `.xlsx` exports against **both MySQL 8.0 and MariaDB 10.4 (XAMPP engine)**
+   - Tests fresh `schema.sql` load, incremental migrations `0019` and `0020` (including a simulated pre-0020 database upgraded in place), repeatable migrations through `0020` (skipping the ledger-only `0017` on force), and live authenticated HTTP + `.xlsx` exports against **both MySQL 8.0 and MariaDB 10.4 (XAMPP engine)**
 2. **Continuous Deployment (`.github/workflows/deploy.yml` + XAMPP automation)**:
    - **Option A — Local / On-Premises Windows XAMPP (Zero Inbound Ports)**:
      - **Scheduled Auto-Pull + Migrate (Simplest — 1 command)**:

@@ -218,5 +218,39 @@ node tests/lubricant_masters_ux.js
 
 Dependency-free source checks plus a minimal DOM simulation of the real OEM
 specification editor. Covers the budget, specifications, types and two-month
-forecast. PHP, database, authenticated-browser and month-end fixtures remain
-required; see `docs/lubricant-planning-table-audit.md`.
+forecast, including the 0020 brand/model scope controls (each standard shows
+whether it is model-specific, editing pre-fills its scope, and the master lists
+the stock lines holding each grade). PHP, database, authenticated-browser and
+month-end fixtures remain required; see `docs/lubricant-planning-table-audit.md`.
+
+## Asset-linked inspection form (Node)
+
+```bash
+node tests/asset_inspection_ux.js
+```
+
+Asserts that the fleet number is a picker over the register with no free-text
+escape hatch on a writable form, that type/brand/model/serial are locked
+mirrors of hidden inputs, and that the controller re-derives all of them from
+the asset on save (refusing an unknown fleet number). It also simulates the
+inline auto-fill script against a fake `asset-select` — an option carrying
+`data-fleet/type/brand/model/sn/smr` must populate every field — and checks
+that 0020's brand back-fill only touches records already linked to an asset.
+The equivalent SQL and HTTP paths are exercised by CI's 0020 migration job and
+`tests/live_e2e.py`; a real browser pass is still required.
+
+## Migration and OEM-standard coverage in `run.php`
+
+The PHP suite loads migration `0020` and checks three things beyond syntax:
+
+- the shipped baseline (`database/schema.sql`) equals 0020's structure —
+  `lube_specifications.{brand,model}` + `uq_lube_spec_scope`,
+  `inspection_records.brand`, `materials.lube_type_id`/`fk_mat_lube_type` —
+  and 0020 is listed in the baseline ledger with a matching checksum;
+- every 0020 `ALTER` is guarded through `information_schema`, the dropped index
+  is checked before `DROP`, and the file contains no `DELETE`/`TRUNCATE`/
+  `UPDATE` of standards, so it is safe to re-run (`--force`);
+- the resolver contract on a fake DB: model row beats brand row beats the
+  class default, comparison is case/whitespace-insensitive, one standard per
+  fluid is returned, another maker's model never leaks, and a pre-0020 schema
+  (no scope columns) still resolves the class row.

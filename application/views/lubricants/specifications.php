@@ -17,17 +17,39 @@ $can_write = !empty($can_write);
 include __DIR__ . '/_ui.php';
 
 /* ── Presentation-only counts derived from the rows already loaded ──────── */
+$has_scope    = !empty($has_scope);
+$stock_lines  = isset($stock_lines) && is_array($stock_lines) ? $stock_lines : array();
+$brand_models = isset($brand_models) && is_array($brand_models) ? $brand_models : array();
+
 $spec_total   = count($specs);
 $eq_seen      = array();
 $lube_seen    = array();
+$scope_seen   = array();   // "type|brand|model" combinations that carry a standard
+$model_cnt    = 0;         // standards scoped to a brand/model
+$class_cnt    = 0;         // class-wide defaults
 $interval_cnt = 0;
 foreach ($specs as $sp) {
+    $sp_brand = $has_scope && isset($sp->brand) ? (string)$sp->brand : '';
+    $sp_model = $has_scope && isset($sp->model) ? (string)$sp->model : '';
     $eq_seen[(int)$sp->equipment_type_id] = TRUE;
     $lube_seen[(int)$sp->lube_type_id] = TRUE;
+    $scope_seen[(int)$sp->equipment_type_id . '|' . $sp_brand . '|' . $sp_model] = TRUE;
+    if ($sp_model !== '' || $sp_brand !== '') $model_cnt++; else $class_cnt++;
     if ($sp->service_interval_hours !== NULL) $interval_cnt++;
 }
 $lube_count = is_array($lube_types) ? count($lube_types) : 0;
 $uncovered  = max(0, $lube_count - count($lube_seen));
+$scope_total = count($scope_seen);
+
+/* Machine classes that have equipment in the fleet but no standard at all. */
+$types_with_assets = array();
+foreach ($brand_models as $bm) {
+    $types_with_assets[$bm['type_id']] = $bm['type_name'];
+}
+$types_uncovered = array();
+foreach ($types_with_assets as $tid => $tname) {
+    if (!isset($eq_seen[$tid])) $types_uncovered[] = $tname;
+}
 ?>
 <style>
 /* Page-specific layout for the specification editor. */
@@ -37,12 +59,19 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
   background: var(--surface); border: 1px solid var(--sep);
   border-radius: var(--r-lg, 18px); box-shadow: var(--shadow-card); overflow: hidden;
 }
-.lub-spec-col-type { width: 21%; }
+.lub-spec-col-type { width: 24%; }
 .lub-spec-col-lube { width: 24%; }
-.lub-spec-col-qty  { width: 15%; }
-.lub-spec-col-int  { width: 12%; }
+.lub-spec-col-qty  { width: 14%; }
+.lub-spec-col-int  { width: 10%; }
 .lub-spec-col-note { width: 20%; }
 .lub-spec-col-act  { width: 100px; }
+.lub-scope-chip {
+  display: inline-block; margin-top: 4px; padding: 1px 6px; border-radius: 6px;
+  font-size: 10px; font-weight: 600; letter-spacing: .02em; white-space: nowrap;
+  border: 1px solid var(--sep-strong); color: var(--t2); background: var(--g2);
+}
+.lub-scope-chip.is-model { border-color: var(--blue); color: var(--blue); background: var(--blue-fill); }
+.lub-stock-ref { font-size: 10.5px; color: var(--t3); }
 .lub-spec-row-hidden { display: none !important; }
 
 @media (max-width: 900px) {
@@ -65,10 +94,14 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
   )) ?>
 
   <div class="lub-kpi-grid no-print">
-    <?= $lub_kpi('Configured Standards', (int)$spec_total, 'Machine class × fluid pairs') ?>
-    <?= $lub_kpi('Machine Classes', count($eq_seen), 'Equipment types with a standard') ?>
+    <?= $lub_kpi('Configured Standards', (int)$spec_total, $scope_total . ' machine scope(s) × fluid') ?>
+    <?= $lub_kpi('Model-Specific', (int)$model_cnt, $model_cnt > 0
+          ? 'Set per brand / model — ' . (int)$class_cnt . ' class default(s) remain'
+          : 'All standards are class-wide defaults') ?>
     <?= $lub_kpi('Fluids Covered', count($lube_seen), $uncovered > 0 ? $uncovered . ' catalogued grade(s) without a standard' : 'Every catalogued grade is covered', $uncovered > 0 ? 'warn' : 'good') ?>
-    <?= $lub_kpi('With Service Interval', (int)$interval_cnt, 'Standards carrying a reference interval') ?>
+    <?= $lub_kpi('Fleet Classes Without a Standard', count($types_uncovered),
+          empty($types_uncovered) ? 'Every class in the fleet is specified' : 'Unspecified: ' . $lub_esc(implode(', ', array_slice($types_uncovered, 0, 3))) . (count($types_uncovered) > 3 ? '…' : ''),
+          empty($types_uncovered) ? 'good' : 'warn') ?>
   </div>
 
   <div class="lub-spec-split <?= $can_write ? '' : 'is-single' ?>">
@@ -78,7 +111,7 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
       <div class="lub-panel-head">
         <div>
           <div class="lub-panel-title">Set or Update a Standard</div>
-          <p class="lub-panel-sub">One standard per machine class and fluid. Quantity drives PM estimates; the interval is reference-only here. Recorded issues keep their original snapshot.</p>
+          <p class="lub-panel-sub">Choose the machine class, and — when the maker's quantity differs — the brand and model. Leaving brand and model blank sets the class-wide default. Quantity drives PM estimates; the interval is reference-only here. Recorded issues keep their original snapshot.</p>
         </div>
       </div>
       <div class="lub-panel-pad">
@@ -92,6 +125,30 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
             <?php endforeach; ?>
           </select>
         </div>
+        <?php if ($has_scope): ?>
+        <div class="lub-form-grid cols-2" style="margin-bottom:12px;">
+          <div>
+            <label class="form-label" for="specBrand">Brand</label>
+            <input type="text" id="specBrand" name="brand" class="form-control" list="specBrandList"
+                   maxlength="100" placeholder="e.g. CAT — blank = all brands" autocomplete="off">
+            <datalist id="specBrandList">
+              <?php $seen_brands = array(); foreach ($brand_models as $bm):
+                if (isset($seen_brands[$bm['brand']])) continue; $seen_brands[$bm['brand']] = TRUE; ?>
+              <option value="<?= $lub_esc($bm['brand']) ?>"></option>
+              <?php endforeach; ?>
+            </datalist>
+          </div>
+          <div>
+            <label class="form-label" for="specModel">Model</label>
+            <input type="text" id="specModel" name="model" class="form-control" list="specModelList"
+                   maxlength="100" placeholder="e.g. 745 — needs a brand" autocomplete="off">
+            <datalist id="specModelList"></datalist>
+          </div>
+        </div>
+        <p id="specScopeHint" role="status" style="font-size:11.5px;color:var(--t2);margin:-6px 0 12px;">
+          Class-wide default: applies to every <span data-scope-type>machine</span> that has no more specific standard.
+        </p>
+        <?php endif; ?>
         <div style="margin-bottom:12px;">
           <label class="form-label" for="specLube">Lube / Consumable <span class="req">*</span></label>
           <select id="specLube" name="lube_type_id" class="form-select" required>
@@ -116,6 +173,7 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
           <input type="text" id="specNotes" name="notes" class="form-control" maxlength="300" placeholder="OEM manual reference or sump capacity note…">
         </div>
         <p id="specSaveHint" role="status" style="font-size:11.5px;color:var(--t2);margin:0 0 4px;">Select a machine class and fluid to add or update its standard.</p>
+        <p style="font-size:11px;color:var(--t3);margin:0 0 8px;">A model-specific standard overrides the class default for that machine only.</p>
         <div class="lub-form-actions">
           <button type="submit" class="btn btn-primary" style="width:100%;">Save Specification</button>
         </div>
@@ -128,7 +186,7 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
       <div class="lub-panel-head no-print">
         <div>
           <div class="lub-panel-title">Specifications Master</div>
-          <p class="lub-panel-sub"><?= (int)$spec_total ?> configured standard(s) across <?= count($eq_seen) ?> machine class(es)</p>
+          <p class="lub-panel-sub"><?= (int)$spec_total ?> configured standard(s) across <?= (int)$scope_total ?> machine scope(s) in <?= count($eq_seen) ?> class(es)</p>
         </div>
         <div class="lub-search-wrap">
           <svg class="lub-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -159,8 +217,15 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
           </thead>
           <tbody id="lubSpecBody">
           <?php foreach ($specs as $s):
-            $spec_search = strtolower(trim($s->type_name . ' ' . $s->lube_name . ' ' . ($s->lube_grade ?? '') . ' ' . ($s->notes ?? '')));
+            $s_brand = $has_scope && isset($s->brand) ? trim((string)$s->brand) : '';
+            $s_model = $has_scope && isset($s->model) ? trim((string)$s->model) : '';
+            $is_model_specific = ($s_brand !== '' || $s_model !== '');
+            $scope_chip = $is_model_specific
+                ? ($s_brand !== '' ? $s_brand : 'All brands') . ($s_model !== '' ? ' · ' . $s_model : ' · all models')
+                : 'All brands & models';
+            $spec_search = strtolower(trim($s->type_name . ' ' . $s_brand . ' ' . $s_model . ' ' . $s->lube_name . ' ' . ($s->lube_grade ?? '') . ' ' . ($s->notes ?? '')));
             $is_active = (($s->lube_status ?? 'Active') === 'Active');
+            $line_refs = isset($stock_lines[(int)$s->lube_type_id]) ? $stock_lines[(int)$s->lube_type_id] : array();
           ?>
             <tr data-spec-row data-search="<?= $lub_esc($spec_search) ?>">
               <td class="lub-spec-col-type">
@@ -168,6 +233,9 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
                   <span class="lub-avatar" aria-hidden="true"><?= $lub_esc(strtoupper(function_exists('mb_substr') ? mb_substr((string)$s->type_name, 0, 2, 'UTF-8') : substr((string)$s->type_name, 0, 2))) ?></span>
                   <div class="lub-entity-info">
                     <span class="lub-entity-name is-plain"><?= $lub_esc($s->type_name) ?></span>
+                    <div class="lub-entity-meta">
+                      <span class="lub-scope-chip<?= $is_model_specific ? ' is-model' : '' ?>"><?= $lub_esc($scope_chip) ?></span>
+                    </div>
                   </div>
                 </div>
               </td>
@@ -177,6 +245,11 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
                   <?= !empty($s->lube_grade) ? $lub_esc($s->lube_grade) : 'Standard' ?>
                   <?php if (!$is_active): ?> · <span style="color:var(--t3);">Discontinued</span><?php endif; ?>
                 </div>
+                <?php if (!empty($line_refs)): ?>
+                <div class="lub-stock-ref" title="<?= $lub_esc(implode(', ', array_map(function ($r) { return $r['item_code'] . ' — ' . $r['description']; }, $line_refs))) ?>">
+                  In stock: <?= $lub_esc(implode(', ', array_slice(array_map(function ($r) { return $r['item_code']; }, $line_refs), 0, 2))) ?><?= count($line_refs) > 2 ? ' +' . (count($line_refs) - 2) : '' ?>
+                </div>
+                <?php endif; ?>
               </td>
               <td class="lub-spec-col-qty lub-num">
                 <span class="lub-val-strong"><?= number_format((float)$s->recommended_qty, 2) ?></span>
@@ -199,9 +272,10 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
                 <div class="lub-row-actions">
                   <button type="button" class="lub-act-btn is-primary" data-spec-edit
                           data-eq="<?= (int)$s->equipment_type_id ?>" data-lube="<?= (int)$s->lube_type_id ?>"
+                          data-brand="<?= $lub_esc($s_brand) ?>" data-model="<?= $lub_esc($s_model) ?>"
                           data-qty="<?= $lub_esc($s->recommended_qty) ?>"
                           data-interval="<?= $lub_esc($s->service_interval_hours) ?>" data-notes="<?= $lub_esc($s->notes) ?>"
-                          aria-label="Edit <?= $lub_esc($s->type_name . ' ' . $s->lube_name) ?> standard">Edit</button>
+                          aria-label="Edit <?= $lub_esc($s->type_name . ' ' . $scope_chip . ' ' . $s->lube_name) ?> standard">Edit</button>
                 </div>
                 <?php else: ?>
                 <span class="badge b-secondary">Discontinued</span>
@@ -246,35 +320,95 @@ $uncovered  = max(0, $lube_count - count($lube_seen));
 <?php if ($can_write): ?>
 
   // ── Fill the form from an existing standard ──
+  // A standard is identified by (class, brand, model, fluid): the blank scope
+  // is the class-wide default, so the comparison is keyed on the same triple
+  // the database uses, not on the fluid alone.
   var eq       = document.getElementById('specEquipment');
   var lube     = document.getElementById('specLube');
   var qty      = document.getElementById('specQty');
   var interval = document.getElementById('specInterval');
   var notes    = document.getElementById('specNotes');
   var hint     = document.getElementById('specSaveHint');
+  var brand    = document.getElementById('specBrand');
+  var model    = document.getElementById('specModel');
+  var scopeEl  = document.getElementById('specScopeHint');
+  var modelList= document.getElementById('specModelList');
   var edits    = Array.prototype.slice.call(document.querySelectorAll('[data-spec-edit]'));
   if (!eq || !lube || !qty || !interval || !notes || !hint) return;
 
+  function scopeKey(b, m) {
+    return String(b || '').trim().toUpperCase() + '|' + String(m || '').trim().toUpperCase();
+  }
+
   function updateHint() {
-    var existing = edits.some(function (b) { return b.dataset.eq === eq.value && b.dataset.lube === lube.value; });
+    var key = eq.value + '|' + lube.value + '|' + scopeKey(brand && brand.value, model && model.value);
+    var existing = edits.some(function (b) {
+      return (b.dataset.eq + '|' + b.dataset.lube + '|' + scopeKey(b.dataset.brand, b.dataset.model)) === key;
+    });
     hint.textContent = (!eq.value || !lube.value)
       ? 'Select a machine class and fluid to add or update its standard.'
-      : (existing ? 'This pair already has a standard. Saving will update it.' : 'This pair has no standard yet. Saving will add it.');
+      : (existing ? 'This standard already exists. Saving will update it.' : 'This standard does not exist yet. Saving will add it.');
   }
-  eq.addEventListener('change', updateHint);
+
+  function updateScopeHint() {
+    if (!scopeEl) return;
+    var picked = (eq.value && eq.options && eq.options[eq.selectedIndex]) ? eq.options[eq.selectedIndex].text : '';
+    var typeName = picked || 'machine';
+    if (model && model.value.trim() !== '' && (!brand || brand.value.trim() === '')) {
+      scopeEl.textContent = 'Choose the brand as well: two makers can share a model code.';
+      return;
+    }
+    if (brand && brand.value.trim() !== '' && model && model.value.trim() !== '') {
+      scopeEl.textContent = 'Applies to ' + typeName + ' machines that are ' + brand.value.trim() + ' ' + model.value.trim() + ' only.';
+    } else if (brand && brand.value.trim() !== '') {
+      scopeEl.textContent = 'Applies to every ' + brand.value.trim() + ' ' + typeName + ', whatever the model.';
+    } else {
+      scopeEl.textContent = 'Class-wide default: applies to every ' + typeName + ' that has no more specific standard.';
+    }
+  }
+
+  eq.addEventListener('change', function () { updateHint(); updateScopeHint(); });
   lube.addEventListener('change', updateHint);
+  if (brand) brand.addEventListener('input', function () { updateHint(); updateScopeHint(); });
+  if (model) model.addEventListener('input', function () { updateHint(); updateScopeHint(); });
 
   edits.forEach(function (b) {
     b.addEventListener('click', function () {
       eq.value = b.dataset.eq;
       lube.value = b.dataset.lube;
+      if (brand) brand.value = b.dataset.brand || '';
+      if (model) model.value = b.dataset.model || '';
       qty.value = b.dataset.qty;
       interval.value = b.dataset.interval;
       notes.value = b.dataset.notes;
       updateHint();
+      updateScopeHint();
       qty.focus();
     });
   });
+
+  // ── Offer only brand/model pairs the fleet actually contains ──
+  var fleet = <?= json_encode(isset($brand_models) ? $brand_models : array()) ?>;
+  if (modelList && brand && fleet.length) {
+    var fillModels = function () {
+      var tid = eq.value;
+      var seen = {};
+      modelList.innerHTML = '';
+      fleet.forEach(function (f) {
+        if (String(f.type_id) === String(tid)
+            && (brand.value.trim() === '' || f.brand === brand.value.trim().toUpperCase())
+            && f.model !== '' && !seen[f.model]) {
+          seen[f.model] = true;
+          var o = document.createElement('option');
+          o.value = f.model;
+          modelList.appendChild(o);
+        }
+      });
+    };
+    eq.addEventListener('change', fillModels);
+    brand.addEventListener('input', fillModels);
+    fillModels();
+  }
 <?php endif; ?>
 
   document.addEventListener('keydown', function (ev) {

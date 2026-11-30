@@ -28,8 +28,21 @@ assert.match(spec, /data-spec-edit/, 'existing standard should be editable with 
 assert.match(spec, /for="specQty"/, 'quantity label must target input');
 assert.match(spec, /service_interval_hours !== NULL/, 'zero hours and absent interval must be distinct');
 const types = view('types');
-assert.match(types, /No active lubricant types found/, 'catalog needs empty state');
+// The empty state is the visible "No lubricant types registered" panel (the
+// view copy; the assertion previously expected a different wording).
+assert.match(types, /No lubricant types registered/, 'catalog needs empty state');
+assert.match(spec, /name="brand"/, 'specification editor must capture the brand');
+assert.match(spec, /name="model"/, 'specification editor must capture the model');
+assert.match(spec, /data-brand=/, 'each standard must carry its scope for edit');
+assert.match(spec, /lub-scope-chip/, 'the master must show whether a standard is model-specific');
+assert.match(spec, /In stock:/, 'the master must reference the inventory line that holds the grade');
+assert.match(spec, /id="specScopeHint"/, 'the editor must explain what the chosen scope covers');
 const controller = read('application/controllers/Lubricants.php');
+assert.match(controller, /clean_scope_key\(\$brandRaw\)/, 'posted brand must be normalised');
+assert.match(controller, /if \(\$model !== '' && \$brand === ''\)/, 'a model without a brand must be refused');
+assert.match(controller, /find_scope_spec\(/, 'saving must update the same scoped row, not add a duplicate');
+assert.match(read('application/models/Lubricant_model.php'), /public function get_specs_for_equipment/, 'machine-scoped resolution must exist');
+assert.match(read('application/models/Lubricant_model.php'), /public function has_model_scope/, 'the 0020 columns must be probed, not assumed');
 assert.match(controller, /!is_finite\(\$recQty\) \|\| \$recQty < 0/, 'invalid specs must not overwrite existing standard with zero');
 assert.match(controller, /!in_array\(\$unit, array\('L', 'Kg', 'Pcs'\), TRUE\)/, 'posted unit should match existing form options');
 
@@ -39,18 +52,27 @@ function field(value = '') {
   return {value, handlers: {}, addEventListener(type, cb) { this.handlers[type] = cb; },
     focus() { this.focused = true; }};
 }
-const els = {specEquipment: field(''), specLube: field(''), specQty: field(''),
-  specInterval: field(''), specNotes: field(''), specSaveHint: {textContent: ''}};
-const button = {dataset: {eq:'3', lube:'5', qty:'28.50', interval:'250', notes:'OEM manual'}, handlers: {},
+const eqField = field('');
+eqField.options = [{text: 'ADT'}, {text: 'ADT'}];
+const els = {specEquipment: eqField, specLube: field(''), specQty: field(''), specBrand: field(''),
+  specInterval: field(''), specNotes: field(''), specSaveHint: {textContent: ''},
+  specScopeHint: {textContent: ''}, specModel: field(''), specModelList: {innerHTML: ''}};
+const button = {dataset: {eq:'3', lube:'5', brand:'', model:'', qty:'28.50', interval:'250', notes:'OEM manual'}, handlers: {},
   addEventListener(type, cb) { this.handlers[type] = cb; }};
-const document = {getElementById: id => els[id], querySelectorAll: selector => selector === '[data-spec-edit]' ? [button] : []};
-vm.runInNewContext(script, {document, Array});
+const document = {getElementById: id => els[id], querySelectorAll: selector => selector === '[data-spec-edit]' ? [button] : [],
+  addEventListener() {}};
+// The controller-side branches are PHP; the browser only ever receives the
+// echoed markup, so the tags are substituted the same way PHP would.
+const browserScript = script
+  .replace(/<\?=[\s\S]*?\?>/g, '[]')   // inline echoes (the fleet datalist)
+  .replace(/<\?php[\s\S]*?\?>/g, '');   // conditional wrappers
+vm.runInNewContext(browserScript, {document, Array});
 button.handlers.click();
 assert.equal(els.specEquipment.value, '3');
 assert.equal(els.specLube.value, '5');
 assert.equal(els.specQty.value, '28.50');
 assert.equal(els.specInterval.value, '250');
 assert.equal(els.specNotes.value, 'OEM manual');
-assert.equal(els.specSaveHint.textContent, 'This pair already has a standard. Saving will update it.');
+assert.equal(els.specSaveHint.textContent, 'This standard already exists. Saving will update it.');
 assert.equal(els.specQty.focused, true);
 console.log('Lubricant master/forecast UX source and spec editor checks: passed');
