@@ -136,28 +136,55 @@ jobs:
         run: |
           # Disposable fresh schema: simulate an installation that applied 0019
           # (class-wide standards only) before 0020 was released. The 0021
-          # artifacts come off first: with them present this is not a pre-0020
-          # database and the upgrade under test would never run.
-          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
-            ALTER TABLE lube_specifications DROP FOREIGN KEY fk_lube_spec_group;
-            ALTER TABLE lube_specifications DROP INDEX uq_lube_spec_grade, DROP INDEX idx_lube_spec_group;
-            DROP INDEX uq_lube_spec_scope ON lube_specifications;
-            ALTER TABLE lube_specifications
-              DROP COLUMN role, DROP COLUMN group_spec_id, DROP COLUMN group_key,
-              DROP COLUMN brand, DROP COLUMN model,
-              ADD UNIQUE INDEX uq_lube_spec_eq_lube (equipment_type_id, lube_type_id);
-            ALTER TABLE inspection_records DROP COLUMN brand;
-            ALTER TABLE materials DROP FOREIGN KEY fk_mat_lube_type, DROP COLUMN lube_type_id;
-            INSERT INTO lube_specifications (equipment_type_id, lube_type_id, recommended_qty, service_interval_hours, notes)
-            VALUES (11, 1, 28.00, 250, 'Existing class-wide standard');
-            DELETE FROM schema_migrations WHERE version IN ('0020', '0021');
-          "
+          # artifacts have to come off first — with them present this is not a
+          # pre-0020 database and the upgrade under test never runs. Every drop
+          # is conditional, because 0021 already removed some of what 0020 left.
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh <<'SQL'
+          SET @db := DATABASE();
+          SET @fk := (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+                       WHERE CONSTRAINT_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                         AND CONSTRAINT_NAME = 'fk_lube_spec_group' AND CONSTRAINT_TYPE = 'FOREIGN KEY');
+          SET @s := IF(@fk > 0, 'ALTER TABLE `lube_specifications` DROP FOREIGN KEY `fk_lube_spec_group`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+                        WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                          AND INDEX_NAME = 'uq_lube_spec_grade');
+          SET @s := IF(@idx > 0, 'ALTER TABLE `lube_specifications` DROP INDEX `uq_lube_spec_grade`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+                        WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                          AND INDEX_NAME = 'idx_lube_spec_group');
+          SET @s := IF(@idx > 0, 'ALTER TABLE `lube_specifications` DROP INDEX `idx_lube_spec_group`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          -- 0021's columns, and 0020's own scope columns.
+          ALTER TABLE `lube_specifications`
+            DROP COLUMN `role`, DROP COLUMN `group_spec_id`, DROP COLUMN `group_key`,
+            DROP COLUMN `brand`, DROP COLUMN `model`;
+
+          SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+                        WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                          AND INDEX_NAME = 'uq_lube_spec_scope');
+          SET @s := IF(@idx > 0, 'ALTER TABLE `lube_specifications` DROP INDEX `uq_lube_spec_scope`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          ALTER TABLE `lube_specifications` ADD UNIQUE INDEX `uq_lube_spec_eq_lube` (`equipment_type_id`, `lube_type_id`);
+          ALTER TABLE `inspection_records` DROP COLUMN `brand`;
+          ALTER TABLE `materials` DROP FOREIGN KEY `fk_mat_lube_type`, DROP COLUMN `lube_type_id`;
+
+          INSERT INTO `lube_specifications` (equipment_type_id, lube_type_id, recommended_qty, service_interval_hours, notes)
+          VALUES (11, 1, 28.00, 250, 'Existing class-wide standard');
+
+          DELETE FROM `schema_migrations` WHERE `version` IN ('0020', '0021');
+          SQL
           bash scripts/ci_verify.sh --verify
           mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
             SELECT IF(COUNT(*) = 1 AND MIN(recommended_qty) = 28.00 AND MIN(brand) = '' AND MIN(model) = '',
                       'kept', 'REWRITTEN') AS standard_preserved
               FROM lube_specifications WHERE equipment_type_id = 11 AND lube_type_id = 1;
-          " | grep -q kept
+          " | grep -q kept || { echo "::error title=0020 rehearsal::the existing standard was not preserved"; exit 1; }
           # A second application must be a no-op.
           bash scripts/ci_verify.sh --force --verify
 
