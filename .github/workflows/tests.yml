@@ -108,7 +108,7 @@ jobs:
           WMS_DB_PASS: ${{ matrix.root_pass }}
           WMS_DB_NAME: wms_fresh
         run: |
-          php scripts/migrate.php --schema --verify
+          bash scripts/ci_verify.sh --schema --verify
 
       - name: Verify 0019 can upgrade an existing annual plan without resetting it
         env:
@@ -124,7 +124,7 @@ jobs:
             DROP TABLE workforce_plan_cover;
             DELETE FROM schema_migrations WHERE version='0019';
           "
-          php scripts/migrate.php --verify
+          bash scripts/ci_verify.sh --verify
 
       - name: Verify 0020 upgrades an existing database without touching its standards
         env:
@@ -152,14 +152,14 @@ jobs:
             VALUES (11, 1, 28.00, 250, 'Existing class-wide standard');
             DELETE FROM schema_migrations WHERE version IN ('0020', '0021');
           "
-          php scripts/migrate.php --verify
+          bash scripts/ci_verify.sh --verify
           mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
             SELECT IF(COUNT(*) = 1 AND MIN(recommended_qty) = 28.00 AND MIN(brand) = '' AND MIN(model) = '',
                       'kept', 'REWRITTEN') AS standard_preserved
               FROM lube_specifications WHERE equipment_type_id = 11 AND lube_type_id = 1;
           " | grep -q kept
           # A second application must be a no-op.
-          php scripts/migrate.php --force --verify
+          bash scripts/ci_verify.sh --force --verify
 
       - name: Verify 0021 upgrades an existing database without touching its standards
         env:
@@ -181,7 +181,7 @@ jobs:
             VALUES (11, 'CAT', '745', 1, 28.00, 250, 'Existing scoped standard');
             DELETE FROM schema_migrations WHERE version='0021';
           "
-          php scripts/migrate.php --verify
+          bash scripts/ci_verify.sh --verify
 
           # The pre-existing row must be untouched, and now read as Recommended.
           mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
@@ -193,7 +193,7 @@ jobs:
           " | grep -q kept
 
           # Re-applying must be a no-op.
-          php scripts/migrate.php --force --verify
+          bash scripts/ci_verify.sh --force --verify
 
           # Inconsistent data must not block the upgrade: with the FK removed,
           # plant an alternative that points at a standard that does not exist,
@@ -204,7 +204,7 @@ jobs:
             VALUES (12, 'XCMG', 'XDA45', 2, 24.00, 250, 'Alternative', 999999);
             DELETE FROM schema_migrations WHERE version='0021';
           "
-          php scripts/migrate.php --verify
+          bash scripts/ci_verify.sh --verify
           mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
             SELECT IF(COUNT(*) = 1 AND MIN(role) = 'Recommended' AND MIN(group_spec_id) IS NULL
                       AND MIN(recommended_qty) = 24.00 AND MIN(service_interval_hours) = 250,
@@ -226,7 +226,7 @@ jobs:
             INSERT INTO equipment (equipment_type_id, registration_no, legacy_code, brand, model, year, serial_number, frame_no, status)
             VALUES (2, 'EX 001', 'EX 001', 'CATERPILAR', 'SY500H', 2019, 'SN-EX-001', 'SY048CE0007K8', 'Available');
           "
-          php scripts/migrate.php --verify
+          bash scripts/ci_verify.sh --verify
           COUNT=$(mysql -N -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "SELECT COUNT(*) FROM equipment;")
           [ "$COUNT" -eq 116 ] || { echo "Expected exact 116 rows after duplicate merge, got $COUNT"; exit 1; }
 
@@ -238,8 +238,8 @@ jobs:
           WMS_DB_PASS: ${{ matrix.root_pass }}
           WMS_DB_NAME: wms_fresh
         run: |
-          php scripts/migrate.php --force --verify
-          php scripts/migrate.php --force --verify
+          bash scripts/ci_verify.sh --force --verify
+          bash scripts/ci_verify.sh --force --verify
           php scripts/migrate.php --status
 
       - name: Test concurrent forecast publication and plan changes
