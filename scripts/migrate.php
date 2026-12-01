@@ -464,11 +464,8 @@ if ($opts['verify']) {
     if ($res) while ($column = $res->fetch_assoc()) $scopeColumns[$column['COLUMN_NAME']] = TRUE;
     if (count($scopeColumns) !== 2)
         $errors[] = 'Expected lube_specifications.brand and .model from migration 0020.';
-    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.STATISTICS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
-        AND INDEX_NAME = 'uq_lube_spec_scope' AND NON_UNIQUE = 0");
-    if (!$res || (int)$res->fetch_assoc()['c'] !== 4)
-        $errors[] = 'Expected the four-column unique key uq_lube_spec_scope (class, brand, model, fluid) from migration 0020.';
+    // 0020's four-column key is replaced by 0021's per-grade key, so only its
+    // absence is asserted here; the 0021 block below asserts what took over.
     $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.STATISTICS
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
         AND INDEX_NAME = 'uq_lube_spec_eq_lube'");
