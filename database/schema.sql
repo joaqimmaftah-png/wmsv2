@@ -1623,8 +1623,7 @@ ALTER TABLE `lube_consumption`
 
 ALTER TABLE `lube_specifications`
   ADD CONSTRAINT `lube_specifications_ibfk_1` FOREIGN KEY (`equipment_type_id`) REFERENCES `equipment_types` (`id`),
-  ADD CONSTRAINT `lube_specifications_ibfk_2` FOREIGN KEY (`lube_type_id`) REFERENCES `lube_types` (`id`),
-  ADD CONSTRAINT `fk_lube_spec_group` FOREIGN KEY (`group_spec_id`) REFERENCES `lube_specifications` (`id`);
+  ADD CONSTRAINT `lube_specifications_ibfk_2` FOREIGN KEY (`lube_type_id`) REFERENCES `lube_types` (`id`);
 
 ALTER TABLE `maintenance_plan_jobs`
   ADD CONSTRAINT `fk_mpj_equipment` FOREIGN KEY (`equipment_id`) REFERENCES `equipment` (`id`) ON DELETE CASCADE;
