@@ -197,47 +197,72 @@ jobs:
           WMS_DB_NAME: wms_fresh
         run: |
           # Disposable fresh schema: simulate a 0020 installation that already
-          # holds a scoped standard before approved grades existed.
-          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
-            ALTER TABLE lube_specifications DROP FOREIGN KEY fk_lube_spec_group;
-            DROP INDEX uq_lube_spec_grade ON lube_specifications;
-            DROP INDEX idx_lube_spec_group ON lube_specifications;
-            ALTER TABLE lube_specifications DROP COLUMN role, DROP COLUMN group_spec_id, DROP COLUMN group_key;
-            ALTER TABLE lube_specifications ADD UNIQUE INDEX uq_lube_spec_scope (equipment_type_id, brand, model, lube_type_id);
-            INSERT INTO lube_specifications (equipment_type_id, brand, model, lube_type_id, recommended_qty, service_interval_hours, notes)
-            VALUES (11, 'CAT', '745', 1, 28.00, 250, 'Existing scoped standard');
-            DELETE FROM schema_migrations WHERE version='0021';
-          "
+          # holds a scoped standard before approved grades existed. 0021 sits
+          # directly on 0020, so the 0020 artifacts stay and only 0021's come
+          # off. Every drop is conditional on information_schema.
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh <<'SQL'
+          SET @db := DATABASE();
+          SET @fk := (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+                       WHERE CONSTRAINT_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                         AND CONSTRAINT_NAME = 'fk_lube_spec_group' AND CONSTRAINT_TYPE = 'FOREIGN KEY');
+          SET @s := IF(@fk > 0, 'ALTER TABLE `lube_specifications` DROP FOREIGN KEY `fk_lube_spec_group`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+                        WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                          AND INDEX_NAME = 'uq_lube_spec_grade');
+          SET @s := IF(@idx > 0, 'ALTER TABLE `lube_specifications` DROP INDEX `uq_lube_spec_grade`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          SET @idx := (SELECT COUNT(*) FROM information_schema.STATISTICS
+                        WHERE TABLE_SCHEMA = @db AND TABLE_NAME = 'lube_specifications'
+                          AND INDEX_NAME = 'idx_lube_spec_group');
+          SET @s := IF(@idx > 0, 'ALTER TABLE `lube_specifications` DROP INDEX `idx_lube_spec_group`', 'SELECT 1');
+          PREPARE st FROM @s; EXECUTE st; DEALLOCATE PREPARE st;
+
+          ALTER TABLE `lube_specifications`
+            DROP COLUMN `role`, DROP COLUMN `group_spec_id`, DROP COLUMN `group_key`,
+            ADD UNIQUE INDEX `uq_lube_spec_scope` (`equipment_type_id`, `brand`, `model`, `lube_type_id`);
+
+          INSERT INTO `lube_specifications`
+            (equipment_type_id, brand, model, lube_type_id, recommended_qty, service_interval_hours, notes)
+          VALUES (11, 'CAT', '745', 1, 28.00, 250, 'Existing scoped standard')
+          ON DUPLICATE KEY UPDATE recommended_qty = 28.00;
+
+          DELETE FROM `schema_migrations` WHERE `version` = '0021';
+          SQL
           bash scripts/ci_verify.sh --verify
 
           # The pre-existing row must be untouched, and now read as Recommended.
-          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -N -e "
             SELECT IF(COUNT(*) = 1 AND MIN(recommended_qty) = 28.00
                       AND MIN(service_interval_hours) = 250 AND MIN(role) = 'Recommended'
                       AND MIN(group_spec_id) IS NULL AND MIN(brand) = 'CAT' AND MIN(model) = '745',
-                      'kept', 'REWRITTEN') AS standard_preserved
+                      'kept', 'REWRITTEN')
               FROM lube_specifications WHERE equipment_type_id = 11 AND lube_type_id = 1;
-          " | grep -q kept
+          " | grep -q kept || { echo "::error title=0021 rehearsal::the existing standard was not preserved"; exit 1; }
 
           # Re-applying must be a no-op.
           bash scripts/ci_verify.sh --force --verify
 
           # Inconsistent data must not block the upgrade: with the FK removed,
-          # plant an alternative that points at a standard that does not exist,
-          # then re-run. It must be demoted to Recommended, keeping its figures.
-          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
-            ALTER TABLE lube_specifications DROP FOREIGN KEY fk_lube_spec_group;
-            INSERT INTO lube_specifications (equipment_type_id, brand, model, lube_type_id, recommended_qty, service_interval_hours, role, group_spec_id)
-            VALUES (12, 'XCMG', 'XDA45', 2, 24.00, 250, 'Alternative', 999999);
-            DELETE FROM schema_migrations WHERE version='0021';
-          "
+          # plant an alternative pointing at a standard that does not exist, then
+          # re-run the migration. It must be demoted to Recommended, keeping its
+          # own figures.
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh <<'SQL'
+          ALTER TABLE `lube_specifications` DROP FOREIGN KEY `fk_lube_spec_group`;
+          INSERT INTO `lube_specifications`
+            (equipment_type_id, brand, model, lube_type_id, recommended_qty, service_interval_hours, role, group_spec_id)
+          VALUES (12, 'XCMG', 'XDA45', 2, 24.00, 250, 'Alternative', 999999);
+          DELETE FROM `schema_migrations` WHERE `version` = '0021';
+          SQL
           bash scripts/ci_verify.sh --verify
-          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -e "
+          mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -N -e "
             SELECT IF(COUNT(*) = 1 AND MIN(role) = 'Recommended' AND MIN(group_spec_id) IS NULL
                       AND MIN(recommended_qty) = 24.00 AND MIN(service_interval_hours) = 250,
-                      'demoted', 'DANGLING') AS orphan_resolved
+                      'demoted', 'DANGLING')
               FROM lube_specifications WHERE equipment_type_id = 12 AND lube_type_id = 2;
-          " | grep -q demoted
+          " | grep -q demoted || { echo "::error title=0021 rehearsal::a dangling alternative was not demoted"; exit 1; }
 
       - name: Verify standalone `migrate.php --verify` applies pending migrations & merges stale duplicates
         env:
