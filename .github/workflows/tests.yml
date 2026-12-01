@@ -224,10 +224,13 @@ jobs:
             DROP COLUMN `role`, DROP COLUMN `group_spec_id`, DROP COLUMN `group_key`,
             ADD UNIQUE INDEX `uq_lube_spec_scope` (`equipment_type_id`, `brand`, `model`, `lube_type_id`);
 
+          -- Leftovers from the earlier rehearsals would be counted by the
+          -- preservation check below, so the fixture starts from a clean slate.
+          DELETE FROM `lube_specifications` WHERE `equipment_type_id` IN (11, 12);
+
           INSERT INTO `lube_specifications`
             (equipment_type_id, brand, model, lube_type_id, recommended_qty, service_interval_hours, notes)
-          VALUES (11, 'CAT', '745', 1, 28.00, 250, 'Existing scoped standard')
-          ON DUPLICATE KEY UPDATE recommended_qty = 28.00;
+          VALUES (11, 'CAT', '745', 1, 28.00, 250, 'Existing scoped standard');
 
           DELETE FROM `schema_migrations` WHERE `version` = '0021';
           SQL
@@ -237,9 +240,12 @@ jobs:
           mysql -h 127.0.0.1 -uroot -p"${{ matrix.root_pass }}" wms_fresh -N -e "
             SELECT IF(COUNT(*) = 1 AND MIN(recommended_qty) = 28.00
                       AND MIN(service_interval_hours) = 250 AND MIN(role) = 'Recommended'
-                      AND MIN(group_spec_id) IS NULL AND MIN(brand) = 'CAT' AND MIN(model) = '745',
-                      'kept', 'REWRITTEN')
-              FROM lube_specifications WHERE equipment_type_id = 11 AND lube_type_id = 1;
+                      AND MIN(group_spec_id) IS NULL,
+                      'kept', CONCAT('REWRITTEN:', COUNT(*), ':', COALESCE(MIN(role),'-'),
+                                     ':', COALESCE(MIN(recommended_qty),'-')))
+              FROM lube_specifications
+             WHERE equipment_type_id = 11 AND lube_type_id = 1
+               AND brand = 'CAT' AND model = '745';
           " | grep -q kept || { echo "::error title=0021 rehearsal::the existing standard was not preserved"; exit 1; }
 
           # Re-applying must be a no-op.
