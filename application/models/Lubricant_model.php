@@ -24,6 +24,32 @@ class Lubricant_model extends CI_Model {
     /** Cached result of the 0020 brand/model scope probe. */
     protected $_has_model_scope = NULL;
 
+    /** Cached result of the 0021 approved-alternative probe. */
+    protected $_has_alternatives = NULL;
+
+    /** Grade id => the Recommended grade id it substitutes for (0021). */
+    protected $gradeToFill = array();
+
+    /** Roles a specification row may carry (0021). */
+    const ROLE_RECOMMENDED = 'Recommended';
+    const ROLE_ALTERNATIVE = 'Alternative';
+
+    /**
+     * Does this database have the 0021 approved-grade columns?
+     *
+     * Until migration 0021 has run, every row is a Recommended row and a fill
+     * carries exactly one grade — the pre-0021 behaviour — so the screens and
+     * the arithmetic keep working unchanged.
+     */
+    public function has_alternatives() {
+        if ($this->_has_alternatives === NULL) {
+            $this->_has_alternatives = $this->has_model_scope()
+                && $this->db->field_exists('role', 'lube_specifications')
+                && $this->db->field_exists('group_spec_id', 'lube_specifications');
+        }
+        return $this->_has_alternatives;
+    }
+
     /** Validate YYYY-MM month string; fall back to current month on malformed input. */
     public static function clean_month($raw) {
         $s = trim((string)$raw);
@@ -83,6 +109,149 @@ class Lubricant_model extends CI_Model {
      * @param  string|null $model             asset model, may be NULL/empty
      * @return object|null
      */
+    /** Is this row an approved alternative rather than a standing standard? */
+    protected static function _is_alternative($row) {
+        return isset($row->role) && (string)$row->role === self::ROLE_ALTERNATIVE;
+    }
+
+    /**
+     * Turn one fill's rows into ONE standing standard plus its approved grades.
+     *
+     * A fill (equipment type + brand + model + fluid compartment) may hold one
+     * Recommended grade and any number of approved Alternatives. The machine
+     * takes exactly one of them, so every consumer that must count a fill once
+     * — requirement, forecast, budget, compliance — goes through here and adds
+     * `entry['spec']->recommended_qty` a single time.
+     *
+     * Alternatives that point outside the resolved group are ignored rather
+     * than silently promoted: a substitute must have been approved for this
+     * exact fill.
+     *
+     * @param  object[] $rows lube_specifications rows already resolved for this
+     *                        fill (scope and Active filtering already applied)
+     * @return array|null     ['spec'=>object,'grades'=>object[],'has_alternatives'=>bool]
+     *                        where `grades` is every approved grade (Recommended
+     *                        first, then Alternatives); NULL when the fill has
+     *                        no Recommended row, because an Alternative alone
+     *                        does not establish a requirement.
+     */
+    public static function group_fill($rows) {
+        if (!is_array($rows) || !$rows) return NULL;
+
+        $recommended = NULL;
+        $alternatives = array();
+        foreach ($rows as $row) {
+            $role = isset($row->role) ? (string)$row->role : self::ROLE_RECOMMENDED;
+            if ($role === self::ROLE_ALTERNATIVE) {
+                $alternatives[] = $row;
+            } elseif ($recommended === NULL) {
+                // More than one Recommended row for one fill should be
+                // impossible (the unique key forbids it); if an old database
+                // has it, the first by id wins and the rest are ignored, so a
+                // fill is still never counted twice.
+                $recommended = $row;
+            }
+        }
+        if ($recommended === NULL) return NULL;
+
+        $group = array();
+        foreach ($alternatives as $alt) {
+            $points = isset($alt->group_spec_id) ? (int)$alt->group_spec_id : 0;
+            // Only the id this row actually stores decides its fill. Accepting
+            // a second, caller-supplied pointer would let a grade approved for
+            // one machine join another machine's group.
+            if ($points !== (int)$recommended->id) continue;
+            $group[] = $alt;
+        }
+
+        return array(
+            'spec'             => $recommended,
+            'grades'           => array_merge(array($recommended), $group),
+            'has_alternatives' => !empty($group),
+        );
+    }
+
+    /**
+     * Map of grade id => the Recommended grade id whose requirement it fills.
+     *
+     * Populated by get_pm_driven_requirement(); a grade that is not a
+     * substitute maps to itself, so callers can fold consumption with a single
+     * lookup and no special case for rows with no alternatives.
+     */
+    public function grade_map() {
+        return $this->gradeToFill;
+    }
+
+    /**
+     * Ids of every approved grade for a fill, so consumption of a substitute
+     * counts towards the requirement of the grade it replaces.
+     *
+     * @return int[] the Recommended grade's own id is always included.
+     */
+    public static function grade_ids($group) {
+        $ids = array();
+        if (empty($group['grades'])) return $ids;
+        foreach ($group['grades'] as $g) $ids[] = (int)$g->lube_type_id;
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * The standing (Recommended) standard for one fill.
+     *
+     * An approved Alternative is not a standard in its own right: it can only
+     * be issued in place of the Recommended grade, so quantity/interval and the
+     * requirement always come from the Recommended row. Call
+     * get_grades_for_equipment() when the alternatives are also wanted.
+     */
+    /**
+     * Baseline for a consumption line: the OEM approved quantity for the grade
+     * actually issued.
+     *
+     * `get_spec()` answers with the standing standard (and, for a grade that is
+     * only an approved alternative, with the standard it replaces) because that
+     * is what requirement, forecast and budget must count once. A consumption
+     * line is different: 0021 gives every approved grade its own fill quantity,
+     * so the variance shown against an entry must be that grade's own figure.
+     * Falls back to the standing standard when the grade carries none.
+     */
+    public function get_grade_spec($equipment_type_id, $lube_type_id, $brand = NULL, $model = NULL) {
+        $type_id = (int)$equipment_type_id;
+        $lube_id = (int)$lube_type_id;
+        if ($type_id <= 0 || $lube_id <= 0) return NULL;
+
+        $standing = $this->get_spec($type_id, $lube_id, $brand, $model);
+        if (!$this->has_alternatives()) return $standing;
+
+        $want_brand = $this->has_model_scope() ? self::clean_scope_key($brand) : '';
+        $want_model = $this->has_model_scope() ? self::clean_scope_key($model) : '';
+
+        // The grade itself: most specific scope first, then the class default.
+        $candidates = array();
+        if ($want_brand !== '' || $want_model !== '') {
+            $candidates[] = array($want_brand, $want_model);
+            $candidates[] = array($want_brand, '');
+            $candidates[] = array('', '');
+        } else {
+            $candidates[] = array('', '');
+        }
+
+        $rows = $this->db->where('equipment_type_id', $type_id)
+            ->where('lube_type_id', $lube_id)
+            ->order_by('id', 'ASC')
+            ->get('lube_specifications')->result();
+
+        foreach ($candidates as $pair) {
+            foreach ($rows as $row) {
+                if ($this->has_model_scope()) {
+                    if (self::clean_scope_key(isset($row->brand) ? $row->brand : '') !== $pair[0]) continue;
+                    if (self::clean_scope_key(isset($row->model) ? $row->model : '') !== $pair[1]) continue;
+                }
+                return $row;
+            }
+        }
+        return $standing;
+    }
+
     public function get_spec($equipment_type_id, $lube_type_id, $brand = NULL, $model = NULL) {
         $type_id = (int)$equipment_type_id;
         $lube_id = (int)$lube_type_id;
@@ -111,11 +280,32 @@ class Lubricant_model extends CI_Model {
             ->order_by('id', 'ASC')
             ->get()->result();
 
+        // A standing standard always wins for the scope it covers.
         foreach ($candidates as $pair) {
             foreach ($rows as $row) {
+                if (self::_is_alternative($row)) continue;
                 $row_brand = self::clean_scope_key(isset($row->brand) ? $row->brand : '');
                 $row_model = self::clean_scope_key(isset($row->model) ? $row->model : '');
                 if ($row_brand === $pair[0] && $row_model === $pair[1]) return $row;
+            }
+        }
+
+        // Nothing standing for this scope: the fluid asked about may itself be
+        // an approved alternative, which has no quantity of its own. Answer with
+        // the standard it substitutes for — but only one whose scope covers this
+        // machine, or another brand's group would answer for it.
+        if ($this->has_alternatives()) {
+            foreach ($candidates as $pair) {
+                foreach ($rows as $row) {
+                    if (!self::_is_alternative($row)) continue;
+                    if (self::clean_scope_key(isset($row->brand) ? $row->brand : '') !== $pair[0]) continue;
+                    if (self::clean_scope_key(isset($row->model) ? $row->model : '') !== $pair[1]) continue;
+                    $parent = isset($row->group_spec_id) ? (int)$row->group_spec_id : 0;
+                    if ($parent <= 0) continue;
+                    $parentRow = $this->db->where('id', $parent)
+                        ->get('lube_specifications')->row();
+                    if ($parentRow && !self::_is_alternative($parentRow)) return $parentRow;
+                }
             }
         }
         return NULL;
@@ -131,24 +321,53 @@ class Lubricant_model extends CI_Model {
      * @param  string|null $model
      * @return array[] each: ['spec'=>object,'scope'=>'model'|'brand'|'class','label'=>string]
      */
+    /**
+     * Scope rank of a spec row for a given machine, or NULL when the row is for
+     * a different brand/model and therefore does not govern this asset.
+     *
+     * @return array|null ['rank'=>int 1..4, 'scope'=>string, 'label'=>string]
+     */
+    protected static function _scope_rank($row, $want_brand, $want_model) {
+        $row_brand = self::clean_scope_key(isset($row->brand) ? $row->brand : '');
+        $row_model = self::clean_scope_key(isset($row->model) ? $row->model : '');
+
+        if ($row_brand === '' && $row_model === '') {
+            return array('rank' => 1, 'scope' => 'class', 'label' => 'Class default');
+        }
+        if ($want_brand !== '' && $want_model !== ''
+            && $row_brand === $want_brand && $row_model === $want_model) {
+            return array('rank' => 4, 'scope' => 'model', 'label' => $row_brand . ' ' . $row_model);
+        }
+        if ($want_brand !== '' && $row_brand === $want_brand && $row_model === '') {
+            return array('rank' => 3, 'scope' => 'brand', 'label' => $row_brand . ' (all models)');
+        }
+        if ($want_model !== '' && $row_model === $want_model && $row_brand === '') {
+            return array('rank' => 2, 'scope' => 'brand', 'label' => 'All brands · ' . $row_model);
+        }
+        return NULL;
+    }
+
+    /**
+     * The standards that govern a machine: ONE standing standard per fluid
+     * compartment, each carrying its approved grades.
+     *
+     * The most specific scope wins per fluid (model → brand → class), and the
+     * fill is counted once no matter how many approved grades it has. Each
+     * entry is:
+     *
+     *   `spec`             the Recommended row — the quantity and interval that
+     *                      the requirement, forecast and budget use
+     *   `scope`, `label`   which scope level answered
+     *   `grades`           every approved grade, Recommended first
+     *   `has_alternatives` true when the fill has substitutes (0021)
+     *
+     * A row that is itself an Alternative never becomes a standard: an
+     * alternative only exists as a substitute for the Recommended grade of its
+     * own fill, so a fill without a Recommended row has no requirement at all.
+     */
     public function get_specs_for_equipment($equipment_type_id, $brand = NULL, $model = NULL) {
         $type_id = (int)$equipment_type_id;
         if ($type_id <= 0) return array();
-
-        if (!$this->has_model_scope()) {
-            $rows = $this->db->select('ls.*, lt.name as lube_name, lt.grade as lube_grade, lt.unit, lt.category, lt.status as lube_status')
-                ->from('lube_specifications ls')
-                ->join('lube_types lt', 'lt.id = ls.lube_type_id')
-                ->where('ls.equipment_type_id', $type_id)
-                ->order_by('lt.category')->order_by('lt.name')
-                ->get()->result();
-            $out = array();
-            foreach ($rows as $r) {
-                if ((string)(isset($r->status) ? $r->status : 'Active') !== 'Active') continue;
-                $out[] = array('spec' => $r, 'scope' => 'class', 'label' => 'Class default');
-            }
-            return $out;
-        }
 
         $rows = $this->db->select('ls.*, lt.name as lube_name, lt.grade as lube_grade, lt.unit, lt.category, lt.status as lube_status')
             ->from('lube_specifications ls')
@@ -157,40 +376,71 @@ class Lubricant_model extends CI_Model {
             ->order_by('lt.category')->order_by('lt.name')->order_by('ls.id')
             ->get()->result();
 
-        $want_brand = self::clean_scope_key($brand);
-        $want_model = self::clean_scope_key($model);
+        $scoped = $this->has_model_scope();
+        $want_brand = $scoped ? self::clean_scope_key($brand) : '';
+        $want_model = $scoped ? self::clean_scope_key($model) : '';
 
+        // 1. The best-ranked Recommended row per fluid.
         $byLube = array();
         foreach ($rows as $r) {
-            // A discontinued grade keeps its historical standards but no
-            // longer governs what is issued today.
+            // A discontinued grade keeps its historical standards but no longer
+            // governs what is issued today — as an alternative, too.
             if ((string)(isset($r->lube_status) ? $r->lube_status : 'Active') !== 'Active') continue;
-            $lid       = (int)$r->lube_type_id;
-            $row_brand = self::clean_scope_key(isset($r->brand) ? $r->brand : '');
-            $row_model = self::clean_scope_key(isset($r->model) ? $r->model : '');
+            if (self::_is_alternative($r)) continue;
 
-            if ($row_brand === '' && $row_model === '') {
-                $rank = 1; $scope = 'class'; $label = 'Class default';
-            } elseif ($want_brand !== '' && $want_model !== ''
-                      && $row_brand === $want_brand && $row_model === $want_model) {
-                $rank = 4; $scope = 'model'; $label = $row_brand . ' ' . $row_model;
-            } elseif ($want_brand !== '' && $row_brand === $want_brand && $row_model === '') {
-                $rank = 3; $scope = 'brand'; $label = $row_brand . ' (all models)';
-            } elseif ($want_model !== '' && $row_model === $want_model && $row_brand === '') {
-                $rank = 2; $scope = 'brand'; $label = 'All brands · ' . $row_model;
+            if ($scoped) {
+                $ranked = self::_scope_rank($r, $want_brand, $want_model);
+                if ($ranked === NULL) continue;
             } else {
-                // A standard for a different brand/model does not govern this asset.
-                continue;
+                $ranked = array('rank' => 1, 'scope' => 'class', 'label' => 'Class default');
             }
 
-            if (!isset($byLube[$lid]) || $byLube[$lid]['rank'] < $rank) {
-                $byLube[$lid] = array('rank' => $rank, 'spec' => $r, 'scope' => $scope, 'label' => $label);
+            $lid = (int)$r->lube_type_id;
+            if (!isset($byLube[$lid]) || $byLube[$lid]['rank'] < $ranked['rank']) {
+                $byLube[$lid] = array(
+                    'rank'  => $ranked['rank'],
+                    'scope' => $ranked['scope'],
+                    'label' => $ranked['label'],
+                    'spec'  => $r,
+                    'alts'  => array(),
+                );
             }
         }
 
-        foreach ($byLube as &$row) unset($row['rank']);
-        unset($row);
-        return array_values($byLube);
+        // 2. Attach the approved alternatives that belong to the chosen row.
+        //    Matching on the parent id (not on the scope) is what stops one
+        //    machine's approved substitute leaking onto another machine.
+        if ($this->has_alternatives()) {
+            $chosen = array();
+            foreach ($byLube as $lid => $entry) $chosen[(int)$entry['spec']->id] = $lid;
+
+            foreach ($rows as $r) {
+                if (!self::_is_alternative($r)) continue;
+                if ((string)(isset($r->lube_status) ? $r->lube_status : 'Active') !== 'Active') continue;
+                $parent = isset($r->group_spec_id) ? (int)$r->group_spec_id : 0;
+                if (!isset($chosen[$parent])) continue;
+                // The fill's slot is the PARENT's fluid — an alternative is a
+                // different grade, so keying by its own fluid would never match.
+                $lid = $chosen[$parent];
+                if (!isset($byLube[$lid])) continue;
+                // And only when that slot's standing standard is this parent.
+                if ((int)$byLube[$lid]['spec']->id !== $parent) continue;
+                $byLube[$lid]['alts'][] = $r;
+            }
+        }
+
+        // 3. Present it as one entry per fill.
+        $out = array();
+        foreach ($byLube as $entry) {
+            $out[] = array(
+                'spec'             => $entry['spec'],
+                'scope'            => $entry['scope'],
+                'label'            => $entry['label'],
+                'grades'           => array_merge(array($entry['spec']), $entry['alts']),
+                'has_alternatives' => !empty($entry['alts']),
+            );
+        }
+        return $out;
     }
 
     /**
@@ -198,11 +448,50 @@ class Lubricant_model extends CI_Model {
      * updates it rather than adding a near-duplicate. Blank brand/model on a
      * pre-0020 database resolves to the single class-wide row.
      */
-    public function find_scope_spec($equipment_type_id, $lube_type_id, $brand = '', $model = '') {
+    /**
+     * The existing row for one exact grade of a fill, if any.
+     *
+     * `role`/`group_spec_id` are part of the identity since 0021: the standing
+     * standard and each approved alternative are separate rows for the same
+     * (scope, fluid) when they share a grade, and conflating them would let
+     * saving an alternative overwrite the recommended standard.
+     */
+    public function find_scope_spec($equipment_type_id, $lube_type_id, $brand = '', $model = '',
+                                   $role = self::ROLE_RECOMMENDED, $group_spec_id = 0) {
         $type_id = (int)$equipment_type_id;
         $lube_id = (int)$lube_type_id;
         if ($type_id <= 0 || $lube_id <= 0) return NULL;
 
+        $is_alt   = ((string)$role === self::ROLE_ALTERNATIVE);
+        $group_id = $is_alt ? (int)$group_spec_id : 0;
+
+        if (!$this->has_alternatives()) {
+            // Pre-0021 database: one row per (scope, fluid), as before.
+            return $this->find_scope_spec_legacy($type_id, $lube_id, $brand, $model);
+        }
+
+        $want_brand = self::clean_scope_key($brand);
+        $want_model = self::clean_scope_key($model);
+
+        $rows = $this->db->where('equipment_type_id', $type_id)
+            ->where('lube_type_id', $lube_id)
+            ->order_by('id', 'ASC')
+            ->get('lube_specifications')->result();
+
+        foreach ($rows as $row) {
+            $row_group = isset($row->group_spec_id) ? (int)$row->group_spec_id : 0;
+            $row_is_alt = self::_is_alternative($row);
+            if ($row_is_alt !== $is_alt) continue;
+            if ($is_alt && $row_group !== $group_id) continue;
+            if (self::clean_scope_key(isset($row->brand) ? $row->brand : '') !== $want_brand) continue;
+            if (self::clean_scope_key(isset($row->model) ? $row->model : '') !== $want_model) continue;
+            return $row;
+        }
+        return NULL;
+    }
+
+    /** Scope lookup for a database that has not run 0021 (one row per scope). */
+    protected function find_scope_spec_legacy($type_id, $lube_id, $brand, $model) {
         if (!$this->has_model_scope()) {
             return $this->db->where('equipment_type_id', $type_id)
                 ->where('lube_type_id', $lube_id)->get('lube_specifications')->row();
@@ -226,8 +515,7 @@ class Lubricant_model extends CI_Model {
         }
 
         // A class-wide row written before 0020 has brand/model NULL rather than
-        // the blank-string default, so normalise as we look. `has_model_scope()`
-        // already guarantees both columns exist here.
+        // the blank-string default, so normalise as we look.
         return $this->db->where('equipment_type_id', $type_id)
             ->where('lube_type_id', $lube_id)
             ->where('brand IS NULL', NULL, FALSE)
@@ -426,6 +714,25 @@ class Lubricant_model extends CI_Model {
         foreach ($actualByType as $s) {
             $s->avg_used = $s->records > 0 ? round($s->total_used / $s->records, 2) : 0.0;
         }
+
+        // Fold approved substitutes into the fill they replace, exactly as
+        // get_compliance_report() does — otherwise the two screens disagree
+        // for the same month. A grade that is its own fill maps to itself.
+        $gradeMap = $this->grade_map();
+        $folded = array();
+        foreach ($actualByType as $lid => $s) {
+            $fill = isset($gradeMap[$lid]) ? (int)$gradeMap[$lid] : (int)$lid;
+            if (!isset($folded[$fill])) $folded[$fill] = $s;
+            else {
+                $folded[$fill]->total_used += $s->total_used;
+                $folded[$fill]->total_rec  += $s->total_rec;
+                $folded[$fill]->total_cost += $s->total_cost;
+                $folded[$fill]->records    += $s->records;
+                $folded[$fill]->avg_used    = $folded[$fill]->records > 0
+                    ? round($folded[$fill]->total_used / $folded[$fill]->records, 2) : 0.0;
+            }
+        }
+        $actualByType = $folded;
 
         // Build PM Compliance rows identically to get_compliance_report() without extra DB queries
         $compliance = array();
@@ -716,6 +1023,9 @@ class Lubricant_model extends CI_Model {
                 isset($ps->model) ? $ps->model : NULL);
 
             foreach ($applicable as $entry) {
+                // `spec` is the Recommended grade, so a fill with approved
+                // alternatives is still counted ONCE — the machine needs one
+                // fill, whichever of its approved grades is used.
                 $spec = $entry['spec'];
                 $lid  = (int)$spec->lube_type_id;
                 if (!isset($requirement[$lid])) {
@@ -723,6 +1033,13 @@ class Lubricant_model extends CI_Model {
                 }
                 $requirement[$lid]['qty'] += (float)$spec->recommended_qty;
                 $requirement[$lid]['services']++;
+
+                // Consumption is recorded against the grade actually used, so
+                // an approved substitute has to be credited to this fill.
+                $this->gradeToFill[$lid] = $lid;
+                foreach (self::grade_ids($entry) as $grade_id) {
+                    $this->gradeToFill[(int)$grade_id] = $lid;
+                }
             }
         }
 
@@ -760,11 +1077,16 @@ class Lubricant_model extends CI_Model {
                 $byId[$lid]['required_services'] = $r['services'];
             }
         }
+        // Consumption is recorded against the grade actually issued. An
+        // approved substitute credits the fill it replaces, otherwise using the
+        // alternative would read as a shortfall on the recommended grade.
+        $gradeMap = $this->grade_map();
         foreach ($actual as $a) {
-            if (isset($byId[$a->lube_type_id])) {
-                $byId[$a->lube_type_id]['actual_qty']     = (float)$a->total_used;
-                $byId[$a->lube_type_id]['actual_records'] = (int)$a->records;
-            }
+            $used = (int)$a->lube_type_id;
+            $fill = isset($gradeMap[$used]) ? (int)$gradeMap[$used] : $used;
+            if (!isset($byId[$fill])) continue;
+            $byId[$fill]['actual_qty']     += (float)$a->total_used;
+            $byId[$fill]['actual_records'] += (int)$a->records;
         }
 
         $rows = array();

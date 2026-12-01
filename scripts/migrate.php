@@ -488,6 +488,45 @@ if ($opts['verify']) {
     if (!$oemLedger || $oemLedger['checksum'] !== hash_file('sha256', $migDir . '/0020_oem_model_specs_and_asset_inspections.sql'))
         $errors[] = 'Migration 0020 is not applied or its ledger checksum does not match the SQL file.';
 
+    // 0021 — approved grades: the scope key gives way to the per-grade key, and
+    // an alternative must be attributable to the standard it replaces.
+    $res = $mysqli->query("SELECT COLUMN_NAME FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND COLUMN_NAME IN ('role','group_spec_id','group_key')");
+    $gradeCols = array();
+    if ($res) while ($column = $res->fetch_assoc()) $gradeCols[$column['COLUMN_NAME']] = TRUE;
+    if (count($gradeCols) !== 3)
+        $errors[] = 'Expected lube_specifications role/group_spec_id/group_key from migration 0021.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND INDEX_NAME = 'uq_lube_spec_grade' AND NON_UNIQUE = 0");
+    if (!$res || (int)$res->fetch_assoc()['c'] !== 5)
+        $errors[] = 'Expected the five-column unique key uq_lube_spec_grade (scope + fluid + group) from migration 0021.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND INDEX_NAME = 'uq_lube_spec_scope'");
+    if ($res && (int)$res->fetch_assoc()['c'] > 0)
+        $errors[] = 'Expected the 0020 unique key uq_lube_spec_scope to be replaced by 0021.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.TABLE_CONSTRAINTS
+        WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND CONSTRAINT_NAME = 'fk_lube_spec_group' AND CONSTRAINT_TYPE = 'FOREIGN KEY'");
+    if (!$res || (int)$res->fetch_assoc()['c'] !== 1)
+        $errors[] = 'Expected lube_specifications.fk_lube_spec_group from migration 0021.';
+    // A fill must never hold two Recommended grades, or its requirement is
+    // counted twice — the exact defect 0021 exists to prevent.
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM (
+            SELECT `equipment_type_id`,`brand`,`model`,`lube_type_id`
+              FROM `lube_specifications`
+             WHERE `role` = 'Recommended'
+             GROUP BY `equipment_type_id`,`brand`,`model`,`lube_type_id`
+            HAVING COUNT(*) > 1) AS dup");
+    if ($res && (int)$res->fetch_assoc()['c'] > 0)
+        $errors[] = 'A fill carries more than one Recommended grade; the requirement would be counted twice.';
+    $res = $mysqli->query("SELECT `checksum` FROM `schema_migrations` WHERE `version` = '0021'");
+    $gradeLedger = $res ? $res->fetch_assoc() : NULL;
+    if (!$gradeLedger || $gradeLedger['checksum'] !== hash_file('sha256', $migDir . '/0021_oem_approved_alternatives.sql'))
+        $errors[] = 'Migration 0021 is not applied or its ledger checksum does not match the SQL file.';
+
     $res = $mysqli->query("SELECT COUNT(*) AS c FROM `settings`");
     $settingsCount = $res ? (int)$res->fetch_assoc()['c'] : 0;
     if ($settingsCount < 25) {

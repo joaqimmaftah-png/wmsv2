@@ -231,8 +231,15 @@ $wo_count      = !empty($open_wos) && is_array($open_wos) ? count($open_wos) : 0
       panel.style.display = 'block';
       return;
     }
+    // A substitute's baseline is that grade's own approved quantity, so the
+    // wording says whose figure it is rather than implying it is shared.
+    var label = std.is_fill ? 'OEM quantity' : 'OEM quantity for the approved alternative';
+    var grades = (std.grades && std.grades.length > 1)
+      ? ' &middot; approved grades: ' + std.grades.map(function (g) { return String(g).replace(/[<>&]/g, ''); }).join(', ')
+      : '';
     textEl.innerHTML = '<strong>' + std.qty.toFixed(2) + ' ' + std.unit + '</strong>'
-      + ' &middot; source: ' + String(std.scope).replace(/[<>&]/g, '');
+      + ' &middot; ' + label + ' &middot; source: ' + String(std.scope).replace(/[<>&]/g, '')
+      + grades;
     var used = parseFloat(qtyInp && qtyInp.value ? qtyInp.value : '');
     if (!isNaN(used) && used > 0) {
       var diff = used - std.qty;

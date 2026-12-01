@@ -49,6 +49,27 @@ Migrations are tracked in `schema_migrations`. Most additive migrations are re-r
 | `0018` | `0018_annual_workforce_plan.sql` | Adds year Draft/Published status, worker/date Shift/Off/Holiday bases, supervisor-planned leave, Off-day extra-work settlement, audit events and in-app reminder defaults |
 | `0019` | `0019_sick_shift_cover.sql` | Adds supervisor-approved sick Shift cover, Off-day call-in linkage, worker-availability attestation and auditable cancellation; does not rewrite the annual plan or attendance |
 | `0020` | `0020_oem_model_specs_and_asset_inspections.sql` | Scopes OEM fluid standards by brand + model (class-wide rows stay the default), lets a stock line reference the grade it holds, and records the asset's brand on inspection records; no existing standard, quantity or balance is rewritten |
+| `0021` | `0021_oem_approved_alternatives.sql` | Adds OEM-approved fluid grades: a fill carries one `Recommended` standard plus any number of `Alternative` substitutes, each with its own fill quantity and interval; the group is counted once. No quantity, interval or scope is rewritten |
+
+### OEM-approved alternative grades rollout (0021)
+
+1. Apply after `0020`; run `php scripts/migrate.php --verify`. Every `ALTER` is
+   guarded, the 0020 key is dropped only if present, and re-running is a no-op.
+2. Existing data: every row becomes `role='Recommended'` with no group. That is
+   exactly what it meant before, so **no quantity, interval or scope changes**
+   and every figure is identical. Rows that are already inconsistent (an
+   alternative pointing at another fill) are demoted to Recommended rather than
+   left dangling, so the migration cannot fail on bad data.
+3. Entering grades: on **Lubricants → OEM Specifications**, leave *Approved
+   grade role* on **Recommended** for the OEM first choice. To add a substitute,
+   choose **Alternative**, pick the standard it replaces, and enter that grade's
+   own fill quantity and interval. Only standards for the same equipment type,
+   brand and model are offered, and the grade must differ from the one it
+   replaces.
+4. The requirement, forecast and budget count the Recommended quantity once per
+   fill; compliance credits consumption of an installed substitute to the fill
+   it replaces. Verify on a disposable copy that a month where only the
+   alternative was issued reports no shortfall.
 
 ### OEM standards & asset-linked inspections rollout (0020)
 

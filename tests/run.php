@@ -388,7 +388,7 @@ check('Schema: seeds all 630 inspection_items', strpos($schemaSql, 'INSERT IGNOR
 
 $migFiles = glob(__DIR__ . '/../database/migrations/[0-9][0-9][0-9][0-9]_*.sql');
 sort($migFiles, SORT_STRING);
-is_same('Migrations: all 20 ordered SQL migrations present (0001..0020)', 20, count($migFiles));
+is_same('Migrations: all 21 ordered SQL migrations present (0001..0021)', 21, count($migFiles));
 foreach ($migFiles as $mf) {
     $bn  = basename($mf);
     $sum = hash_file('sha256', $mf);
@@ -444,6 +444,28 @@ check('Security (K-02): 0020 never embeds staff accounts, sessions or catalogue 
     && strpos($oemSql, 'INSERT INTO `ci_sessions`') === FALSE
     && strpos($oemSql, 'INSERT INTO `materials`') === FALSE);
 
+/* ── Approved alternatives (0021) ─────────────────────────────────────────── */
+$altSql = file_get_contents(__DIR__ . '/../database/migrations/0021_oem_approved_alternatives.sql');
+check('Approved grades (0021): baseline includes the additive DDL before its ledger entry',
+    strpos($schemaSql, trim($altSql)) !== FALSE
+    && strpos($schemaSql, '`group_key` int(11) AS (IFNULL(`group_spec_id`,0)) STORED')
+        < strpos($schemaSql, "'0021', '0021_oem_approved_alternatives.sql'"));
+check('Approved grades (0021): the per-scope unique key gives way to the per-grade one',
+    strpos($altSql, 'DROP INDEX `uq_lube_spec_scope`') !== FALSE
+    && strpos($altSql, 'ADD UNIQUE INDEX `uq_lube_spec_grade` (`equipment_type_id`,`brand`,`model`,`lube_type_id`,`group_key`)') !== FALSE
+    && strpos($schemaSql, 'ADD UNIQUE INDEX `uq_lube_spec_grade`') !== FALSE);
+check('Approved grades (0021): every ALTER is guarded, so a re-run is a no-op',
+    // Count the executable guards, not the prose that mentions the catalogue.
+    substr_count($altSql, '(SELECT COUNT(*) FROM information_schema')
+        === substr_count($altSql, 'SET @_wms_ddl := IF('));
+check('Approved grades (0021): an alternative can never point at a different fill',
+    strpos($altSql, '`grp`.`equipment_type_id` <> `alt`.`equipment_type_id`') !== FALSE
+    && strpos($altSql, '`grp`.`brand` <> `alt`.`brand`') !== FALSE
+    && strpos($altSql, '`grp`.`model` <> `alt`.`model`') !== FALSE
+    && strpos($altSql, '`grp`.`lube_type_id` = `alt`.`lube_type_id`') !== FALSE);
+check('Approved grades (0021): nothing is deleted or given an invented quantity',
+    !preg_match('/^\s*(DELETE|TRUNCATE)\b/im', $altSql));
+
 /* ── OEM standard resolution (Lubricant_model) ─────────────────────────────
    The survey asked for brand+model standards with the class quantity kept as
    the default. The resolver is pure logic over the rows it is given, so it is
@@ -469,7 +491,7 @@ class WmsSpecRows {
 }
 class WmsSpecDb {
     public $rows = array();
-    public $same = TRUE;   // simulate a pre-0020 schema
+    public $same = TRUE;   // simulate a pre-0020 schema (only brand/model exist)
     private $where = array();
     public function table_exists($t) { return TRUE; }
     public function field_exists($f, $t) { return $this->same; }
@@ -529,8 +551,212 @@ $legacyModel = new Lubricant_model();
 $legacyModel->db = $specDb;
 is_same('OEM: a pre-0020 database still resolves a standard (no scope columns)',
     1, (int)$legacyModel->get_spec(11, 1, 'CAT', '745')->id);
-is_same('OEM: a pre-0020 database lists every class standard unfiltered', 4,
+// One entry per fluid: the fixture holds four rows but three of them are the
+// same lube (engine oil), so a pre-0020 database still resolves one standard
+// per fill rather than listing every row it has.
+is_same('OEM: a pre-0020 database lists one standard per fluid', 1,
     count($legacyModel->get_specs_for_equipment(11, 'CAT', '745')));
+
+/* The 0021 contract: one fill may carry several OEM-approved grades, but it is
+   ONE requirement. These cases pin both halves — resolution and arithmetic. */
+
+/** Post-0021 schema: brand/model (0020) plus role/group (0021). */
+class WmsAltDb extends WmsSpecDb {
+    private $altFields = array('brand', 'model', 'role', 'group_spec_id');
+    public function field_exists($f, $t) { return in_array($f, $this->altFields, TRUE); }
+    public function table_exists($t) { return (string)$t === 'lube_specifications'; }
+}
+
+/*
+ * Two machines of the same class (ADT, id 11):
+ *   CAT 745   engine oil (lube 1) 28 L recommended
+ *             + lube 2 (30 L) and lube 3 (26.5 L) approved alternatives
+ *             + lube 4 22 L recommended, no alternatives
+ *   XCMG XDA45 engine oil (lube 1) 22 L recommended, no alternatives
+ *              + lube 2 (24 L) approved alternative for ITS engine oil
+ * The XCMG row for lube 1 exists precisely to prove that a substitute follows
+ * the fill, not the equipment type.
+ */
+$altRows = array(
+    array('id' => 10, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745',
+          'lube_type_id' => 1, 'recommended_qty' => 28.0, 'service_interval_hours' => 250,
+          'role' => 'Recommended', 'group_spec_id' => NULL, 'lube_status' => 'Active', 'unit' => 'L'),
+    array('id' => 11, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745',
+          'lube_type_id' => 2, 'recommended_qty' => 30.0, 'service_interval_hours' => 250,
+          'role' => 'Alternative', 'group_spec_id' => 10, 'lube_status' => 'Active', 'unit' => 'L'),
+    array('id' => 12, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745',
+          'lube_type_id' => 3, 'recommended_qty' => 26.5, 'service_interval_hours' => 250,
+          'role' => 'Alternative', 'group_spec_id' => 10, 'lube_status' => 'Active', 'unit' => 'L'),
+    array('id' => 16, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745',
+          'lube_type_id' => 4, 'recommended_qty' => 22.0, 'service_interval_hours' => 250,
+          'role' => 'Recommended', 'group_spec_id' => NULL, 'lube_status' => 'Active', 'unit' => 'L'),
+    array('id' => 13, 'equipment_type_id' => 11, 'brand' => 'XCMG', 'model' => 'XDA45',
+          'lube_type_id' => 1, 'recommended_qty' => 22.0, 'service_interval_hours' => 250,
+          'role' => 'Recommended', 'group_spec_id' => NULL, 'lube_status' => 'Active', 'unit' => 'L'),
+    array('id' => 14, 'equipment_type_id' => 11, 'brand' => 'XCMG', 'model' => 'XDA45',
+          'lube_type_id' => 2, 'recommended_qty' => 24.0, 'service_interval_hours' => 250,
+          'role' => 'Alternative', 'group_spec_id' => 13, 'lube_status' => 'Active', 'unit' => 'L'),
+);
+
+$altDb = new WmsAltDb();
+$altDb->rows = $altRows;
+$altModel = new Lubricant_model();
+$altModel->db = $altDb;
+
+$catEntries = $altModel->get_specs_for_equipment(11, 'CAT', '745');
+$catByLube = array();
+foreach ($catEntries as $e) $catByLube[(int)$e['spec']->lube_type_id] = $e;
+
+is_same('Alternatives: a fill with approved grades is still ONE standard', 2, count($catEntries));
+is_same('Alternatives: the standing standard is the Recommended grade', 28.0,
+    (float)$catByLube[1]['spec']->recommended_qty);
+is_same('Alternatives: every approved grade is listed on the fill', 3, count($catByLube[1]['grades']));
+check('Alternatives: the fill reports that it has substitutes', $catByLube[1]['has_alternatives'] === TRUE);
+check('Alternatives: a fill with no substitutes reports none', $catByLube[4]['has_alternatives'] === FALSE);
+is_same('Alternatives: the alternative keeps its own quantity, the fill keeps its own',
+    '28.00/30.00', number_format((float)$catByLube[1]['spec']->recommended_qty, 2)
+        . '/' . number_format((float)$catByLube[1]['grades'][1]->recommended_qty, 2));
+
+$xcmgEntries = $altModel->get_specs_for_equipment(11, 'XCMG', 'XDA45');
+$xcmgByLube = array();
+foreach ($xcmgEntries as $e) $xcmgByLube[(int)$e['spec']->lube_type_id] = $e;
+is_same('Alternatives: the other machine keeps its own single fill', 1, count($xcmgEntries));
+// XCMG's own engine-oil fill has one approved substitute of its own (id 14);
+// the CAT fill's two grades (ids 11, 12) must not appear here.
+is_same('Alternatives: the other machine carries only its own approved grades', 2,
+    count($xcmgByLube[1]['grades']));
+check('Alternatives: the CAT fill\'s grades do not leak onto the XCMG machine',
+    (int)$xcmgByLube[1]['grades'][1]->id === 14);
+is_same('Alternatives: the other machine resolves its own quantity', 22.0,
+    (float)$xcmgByLube[1]['spec']->recommended_qty);
+
+// get_spec must always return the standing standard, never an alternative.
+is_same('Alternatives: get_spec returns the recommended row for the fill', 10,
+    (int)$altModel->get_spec(11, 1, 'CAT', '745')->id);
+is_same('Alternatives: get_spec resolves an alternative grade to its fill standard', 10,
+    (int)$altModel->get_spec(11, 2, 'CAT', '745')->id);
+// …but only within its own scope: the XCMG machine's lube-2 grade belongs to
+// its own fill and must answer for that machine alone.
+is_same('Alternatives: an alternative resolves only for the machine it is approved for',
+    13, (int)$altModel->get_spec(11, 2, 'XCMG', 'XDA45')->id);
+is_same('Alternatives: a machine with no oil-2 standard of its own gets none', NULL,
+    $altModel->get_spec(11, 2, 'VOLVO', 'A40'));
+
+// A consumption line is measured against the approved grade's OWN quantity,
+// while requirement and compliance keep counting the fill once.
+is_same('Alternatives: a consumption line uses the substitute\'s own OEM quantity', 30.0,
+    (float)$altModel->get_grade_spec(11, 2, 'CAT', '745')->recommended_qty);
+is_same('Alternatives: the recommended grade keeps its own quantity too', 28.0,
+    (float)$altModel->get_grade_spec(11, 1, 'CAT', '745')->recommended_qty);
+is_same('Alternatives: a grade with no standard of its own falls back to the fill', 22.0,
+    (float)$altModel->get_grade_spec(11, 4, 'CAT', '745')->recommended_qty);
+// A grade with no row anywhere for that machine still answers with the class
+// default rather than throwing the variance away.
+is_same('Alternatives: a machine with no row for the grade still gets the class default',
+    NULL, $altModel->get_grade_spec(11, 9, 'CAT', '745'));
+
+// An alternative alone does not establish a requirement.
+$orphan = Lubricant_model::group_fill(array(
+    (object)array('id' => 20, 'lube_type_id' => 2, 'recommended_qty' => 30.0,
+                  'role' => 'Alternative', 'group_spec_id' => 99),
+));
+check('Alternatives: an alternative without its recommended row establishes no standard',
+    $orphan === NULL);
+
+// A grade pointing at another fill's standard is never adopted.
+$stray = Lubricant_model::group_fill(array(
+    (object)array('id' => 10, 'lube_type_id' => 1, 'recommended_qty' => 28.0, 'role' => 'Recommended'),
+    (object)array('id' => 14, 'lube_type_id' => 2, 'recommended_qty' => 24.0,
+                  'role' => 'Alternative', 'group_spec_id' => 13),
+));
+check('Alternatives: a substitute approved for another fill is never adopted',
+    $stray !== NULL && count($stray['grades']) === 1);
+
+// Grade map: a substitute's consumption credits the fill it replaces.
+$fillGroup = Lubricant_model::group_fill(array(
+    (object)array('id' => 10, 'lube_type_id' => 1, 'recommended_qty' => 28.0, 'role' => 'Recommended'),
+    (object)array('id' => 11, 'lube_type_id' => 2, 'recommended_qty' => 30.0,
+                  'role' => 'Alternative', 'group_spec_id' => 10),
+));
+is_same('Alternatives: the grade list covers the recommended grade and its substitute', '1,2',
+    implode(',', Lubricant_model::grade_ids($fillGroup)));
+
+/* The arithmetic half of the 0021 contract: a fill with approved grades is
+   counted ONCE, and consumption of a substitute credits the fill it replaces.
+   These drive the real methods through a fake query builder. */
+class WmsArithDb extends WmsSpecDb {
+    public $specRows = array();
+    public $consumption = array();
+    public $types = array();
+    public $schedules = array();
+    private $table = '';
+    public function field_exists($f, $t) { return in_array($f, array('brand', 'model', 'role', 'group_spec_id'), TRUE); }
+    public function table_exists($t) { return TRUE; }
+    public function select($s, $escape = NULL) { return $this; }
+    public function join($t, $c, $type = '') { return $this; }
+    public function where($a, $b = NULL) { return $this; }
+    public function order_by($a, $b = NULL) { return $this; }
+    public function group_by($a) { return $this; }
+    public function from($t) { $this->table = (string)$t; return $this; }
+    public function get($t = NULL) {
+        $src = $t !== NULL ? (string)$t : $this->table;
+        $this->table = '';
+        if (strpos($src, 'pm_schedules') === 0) return new WmsSpecRows($this->schedules);
+        if (strpos($src, 'lube_types') === 0)    return new WmsSpecRows($this->types);
+        if (strpos($src, 'lube_consumption') === 0) return new WmsSpecRows($this->consumption);
+        return new WmsSpecRows($this->specRows);
+    }
+}
+$arithDb = new WmsArithDb();
+$arithDb->types = array(
+    (object)array('id' => 1, 'name' => 'Engine Oil', 'grade' => '15W-40', 'category' => 'Engine Oil', 'unit' => 'L', 'status' => 'Active'),
+    (object)array('id' => 2, 'name' => 'Engine Oil', 'grade' => '10W-30', 'category' => 'Engine Oil', 'unit' => 'L', 'status' => 'Active'),
+);
+$arithDb->specRows = array(
+    (object)array('id' => 10, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745',
+        'lube_type_id' => 1, 'recommended_qty' => 28.0, 'lube_status' => 'Active', 'unit' => 'L',
+        'role' => 'Recommended', 'group_spec_id' => NULL),
+    (object)array('id' => 11, 'equipment_type_id' => 11, 'brand' => 'CAT', 'model' => '745',
+        'lube_type_id' => 2, 'recommended_qty' => 30.0, 'lube_status' => 'Active', 'unit' => 'L',
+        'role' => 'Alternative', 'group_spec_id' => 10),
+);
+// One PM service due today on a CAT 745 of class 11.
+$arithDb->schedules = array(
+    (object)array('id' => 1, 'equipment_id' => 7, 'equipment_type_id' => 11, 'brand' => 'CAT',
+        'model' => '745', 'interval_type' => 'Days', 'next_due_date' => date('Y-m-d'),
+        'next_due_hours' => NULL, 'current_hours' => 1000, 'status' => 'Active'),
+);
+$arithModel = new Lubricant_model();
+$arithModel->db = $arithDb;
+$lubeReq = $arithModel->get_pm_driven_requirement(date('Y-m-d', strtotime('-1 day')), date('Y-m-d', strtotime('+1 day')));
+
+is_same('Alternatives: the fill is counted once, not once per approved grade', 1, count($lubeReq));
+check('Alternatives: the requirement uses the recommended quantity only',
+    isset($lubeReq[1]) && abs($lubeReq[1]['qty'] - 28.0) < 0.001,
+    'expected 28.00 L, got ' . (isset($lubeReq[1]) ? $lubeReq[1]['qty'] : 'nothing'));
+is_same('Alternatives: the substitute has no requirement of its own', FALSE, isset($lubeReq[2]));
+check('Alternatives: the grade map credits the substitute to its fill',
+    $arithModel->grade_map() === array(1 => 1, 2 => 1),
+    'got ' . json_encode($arithModel->grade_map()));
+
+// Issuing the approved substitute must satisfy the requirement, not create a
+// shortfall on the recommended grade.
+$arithDb->consumption = array(
+    (object)array('lube_type_id' => 2, 'total_used' => 30.0, 'records' => 1),
+);
+$complianceModel = new Lubricant_model();
+$complianceModel->db = $arithDb;
+$lubeReport = $complianceModel->get_compliance_report(
+    date('Y-m-d', strtotime('-1 day')), date('Y-m-d', strtotime('+1 day')));
+$lubeRows = isset($lubeReport['rows']) ? $lubeReport['rows'] : $lubeReport;
+$lubeRow = NULL;
+foreach ($lubeRows as $r) { if ((int)$r['lube_type_id'] === 1) $lubeRow = $r; }
+check('Alternatives: a substitute issued is credited to the fill it replaces',
+    $lubeRow !== NULL && abs($lubeRow['actual_qty'] - 30.0) < 0.001,
+    'actual on the recommended grade: ' . ($lubeRow === NULL ? 'no row' : $lubeRow['actual_qty']));
+check('Alternatives: using the approved grade is not scored as a shortfall',
+    $lubeRow !== NULL && $lubeRow['variance'] > 0,
+    'variance: ' . ($lubeRow === NULL ? 'n/a' : $lubeRow['variance']));
 
 check('Schema: users table defines optional `site` column and timesheet signatory settings without sample dates',
     strpos($schemaSql, '`site` varchar(100) DEFAULT NULL') !== FALSE

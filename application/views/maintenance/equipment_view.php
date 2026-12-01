@@ -173,7 +173,27 @@
               <td class="py-1 px-3" style="width:46%;">
                 <?= htmlspecialchars((string)$osp->lube_name, ENT_QUOTES, 'UTF-8') ?>
                 <?php if (!empty($osp->lube_grade)): ?><span class="text-muted"> · <?= htmlspecialchars((string)$osp->lube_grade, ENT_QUOTES, 'UTF-8') ?></span><?php endif; ?>
-                <div style="font-size:10.5px;color:#94a3b8;"><?= htmlspecialchars((string)$of['label'], ENT_QUOTES, 'UTF-8') ?></div>
+                <div style="font-size:10.5px;color:#94a3b8;"><?= htmlspecialchars((string)$of['label'], ENT_QUOTES, 'UTF-8') ?><?= !empty($of['has_alternatives']) ? ' · recommended' : '' ?></div>
+                <?php if (!empty($of['has_alternatives'])): ?>
+                <div style="font-size:10.5px;color:#64748b;margin-top:2px;">
+                  Approved alternative<?= count($of['grades']) > 2 ? 's' : '' ?>:
+                  <?php
+                    // Each approved grade carries its OWN fill quantity, so the
+                    // figure is shown per grade rather than once for the fill.
+                    $alt_names = array();
+                    foreach (array_slice($of['grades'], 1) as $alt) {
+                        $alt_name = trim((string)$alt->lube_name . ((string)$alt->lube_grade !== '' ? ' ' . $alt->lube_grade : ''));
+                        if (isset($alt->recommended_qty) && (float)$alt->recommended_qty > 0) {
+                            $alt_name .= ' (' . number_format((float)$alt->recommended_qty, 2) . ' '
+                                . (string)(isset($alt->unit) && $alt->unit !== '' ? $alt->unit : $osp->unit) . ')';
+                        }
+                        $alt_names[] = $alt_name;
+                    }
+                    echo htmlspecialchars(implode(', ', $alt_names), ENT_QUOTES, 'UTF-8');
+                  ?>
+                  <span style="color:#94a3b8;">&middot; any one of them fills it</span>
+                </div>
+                <?php endif; ?>
               </td>
               <td class="fw-500 py-1 px-3" style="text-align:right;">
                 <?= number_format((float)$osp->recommended_qty, 2) ?> <?= htmlspecialchars((string)$osp->unit, ENT_QUOTES, 'UTF-8') ?>
