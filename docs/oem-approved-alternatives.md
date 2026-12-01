@@ -138,7 +138,24 @@ still has to come from the manual. Recommended process:
 | `php tests/backlog_workflow.php` | 97 passed, 0 failed |
 | `node tests/lubricant_masters_ux.js` | passed — spec editor, plus the role/parent warnings |
 | all 24 JS suites | passed |
-| Migration, both engines | CI job *Verify 0021 upgrades an existing database without touching its standards* |
+| Migration, both engines | CI job *Verify 0021 upgrades an existing database without touching its standards* — passes on MariaDB 10.4 **and** MySQL 8.0 |
+
+Three pre-existing CI steps had to be repaired as part of this, because 0021
+changes what a correct database looks like and they were asserting the 0020
+shape:
+
+- **`migrate.php --verify`** demanded `uq_lube_spec_scope`, which 0021
+  deliberately drops. A fresh install therefore failed its own health check
+  while the schema was correct. The 0020 block now asserts only that the older
+  class-wide key is gone; the 0021 block asserts what took over.
+- **the 0020 upgrade rehearsal** dropped structures 0021 had already removed, so
+  its own fixture failed before the migrator ran.
+- **the 0020 rehearsal also needed 0021's artifacts stripped** — with them
+  present the database was not pre-0020 and the upgrade under test never ran.
+
+Both rehearsals now build the state they claim to build, guard every drop on
+`information_schema`, and fail with a check-run annotation naming what went
+wrong instead of a bare `exit code 1` (via `scripts/ci_verify.sh`).
 
 The new resolution tests are the ones worth reading: a fill with alternatives is
 **one** requirement; a substitute issued is credited to its fill and is **not** a
