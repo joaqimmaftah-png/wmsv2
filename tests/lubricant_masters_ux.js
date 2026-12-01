@@ -75,4 +75,69 @@ assert.equal(els.specInterval.value, '250');
 assert.equal(els.specNotes.value, 'OEM manual');
 assert.equal(els.specSaveHint.textContent, 'This standard already exists. Saving will update it.');
 assert.equal(els.specQty.focused, true);
+
+/* ── Approved alternatives (0021) ────────────────────────────────────────────
+   The same script must (a) never treat an existing alternative as "the standard
+   already exists", and (b) warn before an invalid group is saved. */
+assert.match(spec, /id="specRole"/, 'the form must offer the approved grade role');
+assert.match(spec, /id="specGroup"/, 'the form must offer the standard a grade replaces');
+assert.match(spec, /data-role=/, 'each row must carry its role for the client checks');
+
+// A fresh set of elements each time: handlers are bound per context, so sharing
+// the first boot's objects would run the wrong script's listeners.
+function boot(extraEls, edits) {
+  const local = Object.assign({
+    specEquipment: field(''), specLube: field(''), specQty: field(''), specBrand: field(''),
+    specInterval: field(''), specNotes: field(''), specSaveHint: {textContent: ''},
+    specScopeHint: {textContent: ''}, specModel: field(''), specModelList: {innerHTML: ''},
+  }, extraEls);
+  const doc = {getElementById: id => local[id] || null,
+    querySelectorAll: sel => sel === '[data-spec-edit]' ? edits : [],
+    addEventListener() {}};
+  vm.runInNewContext(browserScript, {document: doc, Array});
+  local.specEquipment.value = '3';
+  local.specLube.value = '5';
+  return local;
+}
+
+// The script may listen on either event; poke whichever it bound.
+function poke(el) { ['input', 'change'].forEach(t => el.handlers[t] && el.handlers[t]()); }
+
+// An alternative already on the books for this fill must not be reported as an
+// existing recommended standard — it is not the row a save would update.
+const altEdit = {dataset: {eq:'3', lube:'5', brand:'', model:'', qty:'30.00', interval:'250',
+  notes:'approved', role:'Alternative', group:'7'}, addEventListener() {}};
+const altEls = boot({specRole: field(''), specGroup: field(''),
+  specGroupWrap: {style: {}}, specQtyLabel: {textContent: ''}}, [altEdit]);
+poke(altEls.specLube);
+assert.equal(altEls.specSaveHint.textContent, 'This standard does not exist yet. Saving will add it.',
+  'an existing alternative is not an existing recommended standard');
+
+// Choosing Alternative must ask for the parent, and must refuse to save without it.
+const roleSel = field('');
+roleSel.options = [{value: 'recommended', text: 'Recommended'}, {value: 'alternative', text: 'Alternative'}];
+const parentSel = field('');
+parentSel.options = [{value: '7', dataset: {eq: '3', brand: '', model: '', lube: '5'}}];
+const grpEls = boot({specRole: roleSel, specGroup: parentSel,
+  specGroupWrap: {style: {}}, specQtyLabel: {textContent: ''}}, [button]);
+roleSel.value = 'alternative';
+roleSel.selectedIndex = 1;
+roleSel.handlers.change && roleSel.handlers.change();
+assert.equal(grpEls.specGroupWrap.style.display, 'block', 'the parent picker must appear');
+assert.equal(grpEls.specQtyLabel.textContent, 'Fill', 'the quantity is that grade\'s own fill');
+
+// The hint is re-evaluated on the parent picker's change, not on the quantity.
+parentSel.value = '';
+poke(parentSel);
+assert.equal(grpEls.specSaveHint.textContent, 'Choose the recommended standard this grade replaces.',
+  'an alternative cannot be saved without the standard it replaces');
+
+// A substitute must be a different grade from the one it replaces.
+parentSel.value = '7';
+parentSel.options = [{value: '7', dataset: {eq: '3', brand: '', model: '', lube: '5'}}];
+parentSel.selectedIndex = 0;
+poke(parentSel);
+assert.equal(grpEls.specSaveHint.textContent, 'A substitute must be a different grade.',
+  'the same grade cannot be its own alternative');
+
 console.log('Lubricant master/forecast UX source and spec editor checks: passed');

@@ -478,7 +478,7 @@ class Workorder_model extends CI_Model {
                 // back to the class default, exactly as the lubricants screen
                 // does, so an oil line and a manual issue measure the same way.
                 if (!isset($this->Lubricant_model)) $this->load->model('Lubricant_model');
-                $spec = $this->Lubricant_model->get_spec(
+                $spec = $this->Lubricant_model->get_grade_spec(
                     (int)$equipment_type_id, (int)$type->id,
                     isset($eq->brand) ? $eq->brand : NULL,
                     isset($eq->model) ? $eq->model : NULL);

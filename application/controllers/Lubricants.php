@@ -414,10 +414,12 @@ class Lubricants extends MY_Controller {
             $hrsRaw  = trim((string)$this->input->post('equipment_hours', TRUE));
             $eqHours = ($hrsRaw !== '' && is_numeric($hrsRaw)) ? max(0.0, (float)$hrsRaw) : NULL;
 
-            // The standard that governs THIS machine: a brand/model row beats
-            // the class default (review 2026-11 §1).
-            $spec     = $this->Lubricant_model->get_spec($eq->equipment_type_id, $lube_type_id,
-                                                          $eq->brand, $eq->model);
+            // The baseline that governs THIS machine AND this grade: a
+            // brand/model row beats the class default (review 2026-11 §1), and
+            // an approved alternative is measured against its own OEM quantity
+            // (0021) rather than the recommended grade's.
+            $spec     = $this->Lubricant_model->get_grade_spec($eq->equipment_type_id, $lube_type_id,
+                                                               $eq->brand, $eq->model);
             $rec_qty  = $spec ? (float)$spec->recommended_qty : NULL;
             $variance = $rec_qty !== NULL ? round($qty_used - $rec_qty, 2) : NULL;
 
@@ -450,11 +452,27 @@ class Lubricants extends MY_Controller {
                 $eq_row->equipment_type_id, $eq_row->brand, $eq_row->model);
             $map = array();
             foreach ($applicable as $entry) {
-                $map[(int)$entry['spec']->lube_type_id] = array(
-                    'qty'   => (float)$entry['spec']->recommended_qty,
-                    'unit'  => (string)$entry['spec']->unit,
-                    'scope' => $entry['label'],
-                );
+                // Each approved grade carries its OWN fill quantity (0021): a
+                // substitute's baseline is that grade's quantity, not the
+                // recommended row's, so the variance shown is the one the OEM
+                // specifies for the fluid actually being issued. The fill itself
+                // is still counted once for requirement and compliance.
+                $alts = array();
+                foreach ($entry['grades'] as $g) {
+                    $alts[] = trim((string)$g->lube_name . ((string)$g->lube_grade !== '' ? ' ' . $g->lube_grade : ''));
+                }
+                foreach ($entry['grades'] as $g) {
+                    $is_fill = (int)$g->lube_type_id === (int)$entry['spec']->lube_type_id;
+                    $grade_qty = isset($g->recommended_qty) ? (float)$g->recommended_qty : 0.0;
+                    if ($grade_qty <= 0) $grade_qty = (float)$entry['spec']->recommended_qty;
+                    $map[(int)$g->lube_type_id] = array(
+                        'qty'        => $grade_qty,
+                        'unit'       => (string)(isset($g->unit) && $g->unit !== '' ? $g->unit : $entry['spec']->unit),
+                        'scope'      => $entry['label'],
+                        'is_fill'    => $is_fill,
+                        'grades'     => $alts,
+                    );
+                }
             }
             $specs_by_equipment[(int)$eq_row->id] = $map;
         }
@@ -596,7 +614,62 @@ class Lubricants extends MY_Controller {
                 $row['model'] = $model;
             }
 
-            $existing = $this->Lubricant_model->find_scope_spec($eq_type_id, $lube_type_id, $brand, $model);
+            // ── Approved grade (0021) ────────────────────────────────────────
+            // An Alternative is an approved substitute for a Recommended row of
+            // the SAME fill. It carries its own quantity and interval (the
+            // approved grades may differ), but it never establishes a
+            // requirement on its own, so it must name a parent that exists.
+            $has_grades = $this->Lubricant_model->has_alternatives();
+            $role       = $has_grades
+                ? strtolower(trim((string)$this->input->post('role', TRUE)))
+                : 'recommended';
+            if ($role !== 'alternative') $role = 'recommended';
+            $group_id = $has_grades ? (int)$this->input->post('group_spec_id', TRUE) : 0;
+
+            $parent = NULL;
+            if ($role === 'alternative') {
+                $parent = $group_id > 0
+                    ? $this->db->where('id', $group_id)->get('lube_specifications')->row()
+                    : NULL;
+
+                $problem = NULL;
+                if (!$parent) {
+                    $problem = 'choose the recommended standard this grade may replace.';
+                } elseif ((int)$parent->equipment_type_id !== $eq_type_id
+                       || $this->Lubricant_model->clean_scope_key(isset($parent->brand) ? $parent->brand : '') !== $brand
+                       || $this->Lubricant_model->clean_scope_key(isset($parent->model) ? $parent->model : '') !== $model) {
+                    $problem = 'an approved grade must belong to the same equipment type, brand and model as the standard it replaces.';
+                } elseif (isset($parent->role) && (string)$parent->role === Lubricant_model::ROLE_ALTERNATIVE) {
+                    $problem = 'an approved grade can only replace a recommended standard, not another alternative.';
+                } elseif ((int)$parent->lube_type_id === $lube_type_id) {
+                    $problem = 'pick a different grade — a substitute cannot be the same lubricant it replaces.';
+                }
+                if ($problem !== NULL) {
+                    $this->session->set_flashdata('error', 'Specification not saved: ' . $problem);
+                    redirect('lubricants/specifications');
+                    return;
+                }
+                $row['group_spec_id'] = (int)$parent->id;
+            } elseif ($has_grades) {
+                $row['group_spec_id'] = NULL;
+            }
+            if ($has_grades) $row['role'] = $role === 'alternative' ? 'Alternative' : 'Recommended';
+
+            $existing = $this->Lubricant_model->find_scope_spec(
+                $eq_type_id, $lube_type_id, $brand, $model, $role,
+                ($role === 'alternative' && $parent) ? (int)$parent->id : 0);
+
+            // Turning the standing standard into an alternative would leave the
+            // fill with no requirement at all; refuse rather than silently
+            // detach any grades already hanging off it.
+            if ($role === 'alternative' && $existing) {
+                $this->session->set_flashdata('error',
+                    'Specification not saved: that grade is already the recommended standard for this fill. '
+                    . 'To add an approved alternative, choose a different grade.');
+                redirect('lubricants/specifications');
+                return;
+            }
+
             $saved = $existing
                 ? $this->db->where('id', (int)$existing->id)->update('lube_specifications', $row)
                 : $this->db->insert('lube_specifications', $row);
@@ -605,7 +678,8 @@ class Lubricants extends MY_Controller {
                     ? ' for ' . $brand . ($model !== '' ? ' ' . $model : ' (all models)')
                     : ' for the whole ' . (string)$eqType->name . ' class';
                 $this->session->set_flashdata('success',
-                    'Specification ' . ($existing ? 'updated' : 'added') . $scope . '.');
+                    ($role === 'alternative' ? 'Approved alternative' : 'Specification')
+                    . ' ' . ($existing ? 'updated' : 'added') . $scope . '.');
             } else {
                 $this->session->set_flashdata('error', 'Specification could not be saved. Please try again.');
             }
@@ -616,6 +690,15 @@ class Lubricants extends MY_Controller {
         $specs = $this->Lubricant_model->get_all_specs();
         $stock = $this->Lubricant_model->get_stock_lines_by_lube();
 
+        // 0021: the Recommended rows an approved alternative may attach to.
+        $recommended_rows = array();
+        if ($this->Lubricant_model->has_alternatives()) {
+            foreach ($specs as $sp) {
+                if (isset($sp->role) && (string)$sp->role === Lubricant_model::ROLE_ALTERNATIVE) continue;
+                $recommended_rows[] = $sp;
+            }
+        }
+
         $data = array_merge($this->_base_view_flags(), array(
             'specs'        => $specs,
             'eq_types'     => $this->db->order_by('name', 'ASC')->get('equipment_types')->result(),
@@ -623,6 +706,8 @@ class Lubricants extends MY_Controller {
             'brand_models' => $has_scope ? $this->Lubricant_model->get_fleet_brand_models() : array(),
             'stock_lines'  => $stock,
             'has_scope'    => $has_scope,
+            'has_grades'   => $this->Lubricant_model->has_alternatives(),
+            'recommended_rows' => $recommended_rows,
             'page_title'   => 'Lube Specifications',
         ));
         $this->render('lubricants/specifications', $data);

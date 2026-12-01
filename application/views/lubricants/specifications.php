@@ -149,6 +149,54 @@ foreach ($types_with_assets as $tid => $tname) {
           Class-wide default: applies to every <span data-scope-type>machine</span> that has no more specific standard.
         </p>
         <?php endif; ?>
+        <?php if (!empty($has_grades)): ?>
+        <?php
+          // 0021 — a fill holds one Recommended grade plus any approved
+          // alternatives. Quantity and interval stay on whichever grade is
+          // being entered, because the OEM may approve different fills per
+          // grade; the group is what keeps the requirement counted once.
+          $rmap = array();
+          foreach ($recommended_rows as $rr) {
+              $rmap[(int)$rr->id] = $rr;
+          }
+        ?>
+        <div style="margin-bottom:12px;">
+          <label class="form-label" for="specRole">Approved grade role</label>
+          <select id="specRole" name="role" class="form-select">
+            <option value="recommended">Recommended — the OEM first choice</option>
+            <option value="alternative">Alternative — an approved substitute</option>
+          </select>
+          <p id="specRoleHint" style="font-size:11.5px;color:var(--t2);margin:6px 0 0;">
+            Recommended establishes the fill and its quantity. An alternative keeps its own quantity
+            and interval and must point at the recommended standard it replaces.
+            <strong>If an approved grade needs a different fill quantity, it is a separate standard,
+            not an alternative</strong> — enter it as Recommended for the fluid it fills.
+          </p>
+        </div>
+        <div id="specGroupWrap" style="margin-bottom:12px;display:none;">
+          <label class="form-label" for="specGroup">Replaces which recommended grade? <span class="req">*</span></label>
+          <select id="specGroup" name="group_spec_id" class="form-select">
+            <option value="">Select the recommended standard…</option>
+            <?php foreach ($recommended_rows as $rr):
+              $rr_scope = trim((string)$rr->type_name) . ' · '
+                  . ((string)$rr->brand !== '' ? (string)$rr->brand : 'All brands')
+                  . ((string)$rr->model !== '' ? ' ' . $rr->model : '')
+                  . ' · ' . (string)$rr->lube_name
+                  . ((string)$rr->lube_grade !== '' ? ' ' . $rr->lube_grade : '');
+            ?>
+            <option value="<?= (int)$rr->id ?>"
+                    data-eq="<?= (int)$rr->equipment_type_id ?>"
+                    data-brand="<?= $lub_esc((string)$rr->brand) ?>"
+                    data-model="<?= $lub_esc((string)$rr->model) ?>"
+                    data-lube="<?= (int)$rr->lube_type_id ?>"><?= $lub_esc($rr_scope) ?></option>
+            <?php endforeach; ?>
+          </select>
+          <p style="font-size:11.5px;color:var(--t2);margin:6px 0 0;">
+            Only standards for the same equipment type, brand and model can be substituted,
+            and the substitute must be a different grade.
+          </p>
+        </div>
+        <?php endif; ?>
         <div style="margin-bottom:12px;">
           <label class="form-label" for="specLube">Lube / Consumable <span class="req">*</span></label>
           <select id="specLube" name="lube_type_id" class="form-select" required>
@@ -160,7 +208,7 @@ foreach ($types_with_assets as $tid => $tname) {
         </div>
         <div class="lub-form-grid cols-2" style="margin-bottom:12px;">
           <div>
-            <label class="form-label" for="specQty">Recommended Qty <span class="req">*</span></label>
+            <label class="form-label" for="specQty"><span id="specQtyLabel">Recommended</span> Qty <span class="req">*</span></label>
             <input type="number" id="specQty" name="recommended_qty" class="form-control" step="0.01" min="0" max="99999999.99" required placeholder="e.g. 28">
           </div>
           <div>
@@ -216,6 +264,26 @@ foreach ($types_with_assets as $tid => $tname) {
             </tr>
           </thead>
           <tbody id="lubSpecBody">
+          <?php
+            // 0021: label an alternative with the standard it substitutes for,
+            // and count the approved alternatives each standard carries.
+            $group_labels = array();
+            $alt_counts   = array();
+            if (!empty($has_grades)) {
+                foreach ($specs as $sg) {
+                    if (isset($sg->role) && (string)$sg->role === 'Alternative') continue;
+                    $group_labels[(int)$sg->id] = trim((string)$sg->type_name) . ' · '
+                        . ((string)$sg->brand !== '' ? (string)$sg->brand : 'All brands')
+                        . ((string)$sg->model !== '' ? ' ' . (string)$sg->model : '')
+                        . ' · ' . (string)$sg->lube_name;
+                }
+                foreach ($specs as $sa) {
+                    if (!isset($sa->role) || (string)$sa->role !== 'Alternative') continue;
+                    $g = (int)(isset($sa->group_spec_id) ? $sa->group_spec_id : 0);
+                    if ($g > 0) $alt_counts[$g] = isset($alt_counts[$g]) ? $alt_counts[$g] + 1 : 1;
+                }
+            }
+          ?>
           <?php foreach ($specs as $s):
             $s_brand = $has_scope && isset($s->brand) ? trim((string)$s->brand) : '';
             $s_model = $has_scope && isset($s->model) ? trim((string)$s->model) : '';
@@ -245,6 +313,20 @@ foreach ($types_with_assets as $tid => $tname) {
                   <?= !empty($s->lube_grade) ? $lub_esc($s->lube_grade) : 'Standard' ?>
                   <?php if (!$is_active): ?> · <span style="color:var(--t3);">Discontinued</span><?php endif; ?>
                 </div>
+                <?php
+                  $s_role = isset($s->role) ? (string)$s->role : 'Recommended';
+                  $given = isset($group_labels[(int)(isset($s->group_spec_id) ? $s->group_spec_id : 0)])
+                      ? $group_labels[(int)$s->group_spec_id] : '';
+                ?>
+                <?php if ($s_role === 'Alternative'): ?>
+                <div class="lub-stock-ref" title="<?= $lub_esc($given !== '' ? 'Approved substitute for ' . $given : 'Approved substitute') ?>">
+                  ↳ Alternative<?= $given !== '' ? ' for ' . $lub_esc($given) : '' ?>
+                </div>
+                <?php elseif (!empty($alt_counts[(int)$s->id])): ?>
+                <div class="lub-stock-ref">
+                  <?= (int)$alt_counts[(int)$s->id] ?> approved alternative<?= $alt_counts[(int)$s->id] === 1 ? '' : 's' ?>
+                </div>
+                <?php endif; ?>
                 <?php if (!empty($line_refs)): ?>
                 <div class="lub-stock-ref" title="<?= $lub_esc(implode(', ', array_map(function ($r) { return $r['item_code'] . ' — ' . $r['description']; }, $line_refs))) ?>">
                   In stock: <?= $lub_esc(implode(', ', array_slice(array_map(function ($r) { return $r['item_code']; }, $line_refs), 0, 2))) ?><?= count($line_refs) > 2 ? ' +' . (count($line_refs) - 2) : '' ?>
@@ -275,6 +357,8 @@ foreach ($types_with_assets as $tid => $tname) {
                           data-brand="<?= $lub_esc($s_brand) ?>" data-model="<?= $lub_esc($s_model) ?>"
                           data-qty="<?= $lub_esc($s->recommended_qty) ?>"
                           data-interval="<?= $lub_esc($s->service_interval_hours) ?>" data-notes="<?= $lub_esc($s->notes) ?>"
+                          data-role="<?= $lub_esc(isset($s->role) ? (string)$s->role : 'Recommended') ?>"
+                          data-group="<?= (int)(isset($s->group_spec_id) ? $s->group_spec_id : 0) ?>"
                           aria-label="Edit <?= $lub_esc($s->type_name . ' ' . $scope_chip . ' ' . $s->lube_name) ?> standard">Edit</button>
                 </div>
                 <?php else: ?>
@@ -340,14 +424,61 @@ foreach ($types_with_assets as $tid => $tname) {
     return String(b || '').trim().toUpperCase() + '|' + String(m || '').trim().toUpperCase();
   }
 
+  var roleEl   = document.getElementById('specRole');
+  var groupEl  = document.getElementById('specGroup');
+  var groupWrap= document.getElementById('specGroupWrap');
+  var qtyLabel = document.getElementById('specQtyLabel');
+
+  function isAlternative() {
+    return !!(roleEl && roleEl.value === 'alternative');
+  }
+
+  // The parent must be the same fill: same class, brand, model — and a
+  // different grade. Mirrored server-side; this is only the early warning.
+  function groupProblem() {
+    if (!isAlternative() || !groupEl) return '';
+    if (!groupEl.value) return 'Choose the recommended standard this grade replaces.';
+    var opt = groupEl.options[groupEl.selectedIndex];
+    if (!opt) return '';
+    if (opt.dataset.eq !== eq.value) return 'That standard belongs to a different equipment type.';
+    if (scopeKey(opt.dataset.brand, opt.dataset.model) !== scopeKey(brand && brand.value, model && model.value)) {
+      return 'That standard is for a different brand/model.';
+    }
+    if (lube.value && opt.dataset.lube === lube.value) return 'A substitute must be a different grade.';
+    return '';
+  }
+
+  function syncRole() {
+    if (groupWrap) groupWrap.style.display = isAlternative() ? 'block' : 'none';
+    if (qtyLabel) qtyLabel.textContent = isAlternative() ? 'Fill' : 'Recommended';
+    if (groupEl && !isAlternative()) groupEl.value = '';
+  }
+
   function updateHint() {
     var key = eq.value + '|' + lube.value + '|' + scopeKey(brand && brand.value, model && model.value);
     var existing = edits.some(function (b) {
-      return (b.dataset.eq + '|' + b.dataset.lube + '|' + scopeKey(b.dataset.brand, b.dataset.model)) === key;
+      // Only a Recommended row can be "updated" here: an alternative is a
+      // separate grade of the same fill and lives in its own row.
+      if (b.dataset.role === 'Alternative') return false;
+      return b.dataset.eq + '|' + b.dataset.lube + '|'
+             + scopeKey(b.dataset.brand, b.dataset.model) === key;
     });
-    hint.textContent = (!eq.value || !lube.value)
-      ? 'Select a machine class and fluid to add or update its standard.'
-      : (existing ? 'This standard already exists. Saving will update it.' : 'This standard does not exist yet. Saving will add it.');
+    var problem = groupProblem();
+    if (problem) {
+      hint.textContent = problem;
+      return;
+    }
+    if (!eq.value || !lube.value) {
+      hint.textContent = 'Select a machine class and fluid to add or update its standard.';
+      return;
+    }
+    if (isAlternative()) {
+      hint.textContent = 'Saves an approved alternative for that fill. The requirement still counts the recommended quantity once.';
+      return;
+    }
+    hint.textContent = existing
+      ? 'This standard already exists. Saving will update it.'
+      : 'This standard does not exist yet. Saving will add it.';
   }
 
   function updateScopeHint() {
@@ -369,6 +500,9 @@ foreach ($types_with_assets as $tid => $tname) {
 
   eq.addEventListener('change', function () { updateHint(); updateScopeHint(); });
   lube.addEventListener('change', updateHint);
+  if (roleEl)  roleEl.addEventListener('change', function () { syncRole(); updateHint(); });
+  if (groupEl) groupEl.addEventListener('change', updateHint);
+  syncRole();
   if (brand) brand.addEventListener('input', function () { updateHint(); updateScopeHint(); });
   if (model) model.addEventListener('input', function () { updateHint(); updateScopeHint(); });
 
@@ -381,6 +515,11 @@ foreach ($types_with_assets as $tid => $tname) {
       qty.value = b.dataset.qty;
       interval.value = b.dataset.interval;
       notes.value = b.dataset.notes;
+      if (roleEl) {
+        roleEl.value = (b.dataset.role === 'Alternative') ? 'alternative' : 'recommended';
+        syncRole();
+      }
+      if (groupEl) groupEl.value = b.dataset.group || '';
       updateHint();
       updateScopeHint();
       qty.focus();

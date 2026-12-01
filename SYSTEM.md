@@ -744,11 +744,14 @@ brand or model** (see §7.8). `id AI`, `equipment_type_id NN →equipment_types`
 `brand NN=''` and `model NN=''` (empty string = "applies to the whole scope
 below it", never `NULL`, so the unique key works), `lube_type_id NN →lube_types`,
 `recommended_qty NN`, `service_interval_hours`, `notes`; UQ
-`uq_lube_spec_scope` (`equipment_type_id`,`brand`,`model`,`lube_type_id`) plus
-`idx_lube_spec_eq_lube` (`equipment_type_id`,`lube_type_id`) for the per-class
-reads. One row per scope/fluid pair — saving an existing pair updates it.
-Migration 0020 replaced the old two-column key `uq_lube_spec_eq_lube`, and the
-model tolerates a database that has not run it yet (`has_model_scope()`).
+`uq_lube_spec_grade` (`equipment_type_id`,`brand`,`model`,`lube_type_id`,
+`group_key`) plus `idx_lube_spec_eq_lube` for per-class reads and
+`idx_lube_spec_group` for resolving a group. `role` (`Recommended`/
+`Alternative`), `group_spec_id` (the recommended row an alternative replaces)
+and `group_key` — a STORED generated `IFNULL(group_spec_id,0)` — were added by
+0021. Saving an existing grade updates that row. The model tolerates a database
+that has not run 0020 (`has_model_scope()`) or 0021 (`has_alternatives()`); with
+neither, every row is the class default and a fill carries one grade.
 
 **`lube_consumption`** — `id AI`, `work_order_id →work_orders` (written by
 the work-order oil-line sync as well as the Lubricants screen),
@@ -1187,6 +1190,45 @@ Answers "which pending jobs can proceed now that parts arrived?".
 - Supplier deletion is a hard delete with no reference checks (§5.2).
 
 ### 7.8 Lubricants
+
+**OEM-approved grades (0021).** One fill may carry several OEM-approved grades:
+the OEM's own fluid (`role='Recommended'`) plus approved equivalents
+(`role='Alternative'`). An alternative is its own row, pointing at the
+recommended standard it replaces (`group_spec_id`), in the same equipment type,
+brand and model but a **different** fluid grade. **Each grade keeps its own fill
+quantity and service interval**, because the approved grades may differ.
+
+The machine takes exactly ONE of them, so the group is counted once:
+
+- `Lubricant_model::group_fill()` (pure, testable) turns a fill's rows into one
+  standing standard plus its approved grades; `get_specs_for_equipment()`
+  returns one entry per compartment with `grades` attached, and
+  `get_specs_for_equipment()[i]['spec']` is always the Recommended row.
+- `get_spec()` never returns an alternative as a standard; asked for an
+  alternative's grade it answers with the standard that grade replaces.
+- Requirement, forecast and budget use the Recommended quantity **once**.
+- Compliance folds consumption of an installed substitute into the fill it
+  replaces (`grade_map()`), so servicing with an approved alternative is never
+  reported as a shortfall on the recommended grade.
+- A **consumption line** is measured against the approved grade actually issued:
+  `get_grade_spec()` returns that grade's own quantity for `lube_consumption.
+  recommended_qty` and the variance, while `get_spec()` keeps answering with the
+  standing standard for everything that must count the fill once. Using
+  `get_spec()` for a line would show an approved substitute as a variance against
+  the recommended grade's figure.
+- An alternative alone establishes no requirement; a grade approved for another
+  machine's fill is never adopted.
+
+A grade that is approved for the same fluid but needs a **different fill
+quantity** is not a substitute: it is a separate standard, entered as
+Recommended for the fluid it fills. The form says so where the role is chosen.
+
+Uniqueness: `uq_lube_spec_grade` (type, brand, model, fluid, `group_key`) where
+`group_key` is a STORED generated `IFNULL(group_spec_id,0)`. That enforces one
+Recommended grade per fill (group_key 0) and one row per approved alternative,
+and avoids NULL-in-unique-key semantics on both MySQL and MariaDB.
+`fk_lube_spec_group` is RESTRICT: a standard with alternatives cannot be deleted
+out from under them.
 
 **OEM fluid standard (scope).** A specification row is addressed by
 (equipment **type**, **brand**, **model**, fluid). The three scope levels are
