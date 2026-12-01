@@ -452,7 +452,7 @@ class Workorder_model extends CI_Model {
 
         $equipment_type_id = NULL;
         if (!empty($wo->equipment_id)) {
-            $eq = $this->db->select('id, equipment_type_id')
+            $eq = $this->db->select('id, equipment_type_id, brand, model')
                 ->where('id', (int)$wo->equipment_id)->get('equipment')->row();
             if ($eq) $equipment_type_id = $eq->equipment_type_id;
         }
@@ -474,9 +474,14 @@ class Workorder_model extends CI_Model {
 
             $recommended = NULL;
             if ($equipment_type_id && $this->db->table_exists('lube_specifications')) {
-                $spec = $this->db->where('equipment_type_id', (int)$equipment_type_id)
-                    ->where('lube_type_id', (int)$type->id)
-                    ->get('lube_specifications')->row();
+                // Resolve the machine-specific standard (brand/model) and fall
+                // back to the class default, exactly as the lubricants screen
+                // does, so an oil line and a manual issue measure the same way.
+                if (!isset($this->Lubricant_model)) $this->load->model('Lubricant_model');
+                $spec = $this->Lubricant_model->get_spec(
+                    (int)$equipment_type_id, (int)$type->id,
+                    isset($eq->brand) ? $eq->brand : NULL,
+                    isset($eq->model) ? $eq->model : NULL);
                 if ($spec) $recommended = (float)$spec->recommended_qty;
             }
 

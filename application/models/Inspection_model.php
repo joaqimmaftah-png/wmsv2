@@ -414,10 +414,17 @@ class Inspection_model extends CI_Model {
         }
 
         // Query 3: All inspection records joined cleanly to Asset Register `equipment`
+        // The machine class is read from the asset register (equipment_types)
+        // rather than from the free-text `equipment_type` column, so the
+        // register shows what the asset IS. Historic rows that predate the
+        // asset link fall back to their stored value.
         $records = $this->db
-            ->select('ir.*, e.registration_no AS equip_reg_no, e.location AS equip_location, e.brand AS equip_brand, e.model AS equip_model')
+            ->select('ir.*, e.registration_no AS equip_reg_no, e.location AS equip_location,
+                      e.brand AS equip_brand, e.model AS equip_model,
+                      et.name AS equip_type_name, e.serial_number AS equip_serial_no')
             ->from('inspection_records ir')
             ->join('equipment e', 'e.id = ir.equipment_id', 'left')
+            ->join('equipment_types et', 'et.id = e.equipment_type_id', 'left')
             ->order_by('ir.inspection_date', 'DESC')
             ->order_by('ir.id', 'DESC')
             ->get()->result();
@@ -485,6 +492,17 @@ class Inspection_model extends CI_Model {
             $regNo = trim((string)(isset($r->equip_reg_no) ? $r->equip_reg_no : ''));
             $fleet = trim((string)(isset($r->fleet_number) ? $r->fleet_number : ''));
             $r->machine_label = $regNo !== '' ? $regNo : ($fleet !== '' ? $fleet : '—');
+
+            // Asset-resolved header: type, brand, model and serial number come
+            // from the register when the record is linked to an asset.
+            $typeName  = trim((string)(isset($r->equip_type_name) ? $r->equip_type_name : ''));
+            $regBrand  = trim((string)(isset($r->equip_brand) ? $r->equip_brand : ''));
+            $regModel  = trim((string)(isset($r->equip_model) ? $r->equip_model : ''));
+            $regSerial = trim((string)(isset($r->equip_serial_no) ? $r->equip_serial_no : ''));
+            $r->equipment_type = $typeName !== '' ? $typeName : trim((string)$r->equipment_type);
+            $r->brand          = $regBrand !== '' ? $regBrand : (isset($r->brand) ? (string)$r->brand : '');
+            $r->model          = $regModel !== '' ? $regModel : (string)$r->model;
+            $r->serial_number  = $regSerial !== '' ? $regSerial : (string)$r->serial_number;
             $r->inspector_label = trim((string)$r->mechanic_name) !== ''
                 ? trim((string)$r->mechanic_name)
                 : (trim((string)$r->operator_name) !== '' ? trim((string)$r->operator_name) : '—');

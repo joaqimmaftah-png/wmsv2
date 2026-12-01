@@ -592,7 +592,7 @@ class Materials extends MY_Controller {
                     'application'      => $v['application'] !== '' ? $v['application'] : NULL,
                     'location'         => $v['location'] !== '' ? $v['location'] : NULL,
                 );
-                $data = array_merge($data, $this->_extended_values($v));
+                $data = array_merge($data, $this->_extended_values($v), $this->_lube_link_value());
                 $id = $this->Materials_model->insert_item($data);
                 if ($id) {
                     // Opening stock is part of the balance, not a "received" quantity:
@@ -653,7 +653,7 @@ class Materials extends MY_Controller {
                     'qty_received'     => $newRecv,
                     'qty_sortie'       => $newIss,
                 );
-                $data = array_merge($data, $this->_extended_values($v));
+                $data = array_merge($data, $this->_extended_values($v), $this->_lube_link_value());
                 $ok = $this->Materials_model->update_item($id, $data, true);
                 if ($ok) {
                     $this->_log_stock_changes($item, $id, $newInit, $newRecv, $newIss);
@@ -1251,6 +1251,8 @@ class Materials extends MY_Controller {
             'category_options' => $cats['list'],
             'unit_options'     => $units['list'],
             'has_extended'     => $this->Materials_model->has_extended_fields(),
+            'has_lube_link'    => $this->Materials_model->has_lube_link(),
+            'lube_types'       => $this->_lube_type_options(),
             'form_errors'      => ($check && !$check['ok']) ? $check['errors'] : array(),
             'form_warnings'    => ($check && !empty($check['warnings'])) ? $check['warnings'] : array(),
             'page_title'       => $isEdit ? 'Edit: '.$item->item_code : 'Add Inventory Item',
@@ -1350,8 +1352,42 @@ class Materials extends MY_Controller {
             'max_stock'        => $pick('max_stock'),
             'unit_price_ugx'   => $pick('unit_price_ugx'),
             'supplier_name'    => $pick('supplier_name'),
+            'lube_type_id'     => $pick('lube_type_id'),
             'final_qty'        => $base !== null ? $base->final_qty : null,
         );
+    }
+
+    /**
+     * Active fluid grades for the item form's optional fluid reference.
+     * Empty when the catalogue table or the 0020 column is missing, which is
+     * also how the view decides whether to render the control at all.
+     */
+    private function _lube_type_options() {
+        if (!$this->Materials_model->has_lube_link() || !$this->db->table_exists('lube_types')) {
+            return array();
+        }
+        return $this->db->select('id, name, grade, unit, category, status')
+            ->from('lube_types')
+            ->where('status', 'Active')
+            ->order_by('category')->order_by('name')
+            ->get()->result();
+    }
+
+    /**
+     * The posted fluid reference, validated against the catalogue.
+     *
+     * An unknown id is dropped rather than written (the foreign key would
+     * reject it anyway) so a stale form cannot fail the whole save. Returns an
+     * empty array on a database without the column.
+     */
+    private function _lube_link_value() {
+        if (!$this->Materials_model->has_lube_link()) return array();
+
+        $raw = (int)$this->input->post('lube_type_id');
+        if ($raw <= 0) return array('lube_type_id' => NULL);
+
+        $found = $this->db->select('id')->from('lube_types')->where('id', $raw)->get()->row();
+        return array('lube_type_id' => $found ? (int)$found->id : NULL);
     }
 
     /**

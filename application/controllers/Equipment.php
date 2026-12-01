@@ -557,6 +557,12 @@ class Equipment extends MY_Controller {
         $data['kpi']          = $this->Equipment_model->get_equipment_kpi($id);
         $data['specs']        = $this->_equipment_specs($id);
         $data['report_sites'] = $this->Equipment_model->report_sites();       // W0.5
+        // The OEM fluid standards that govern this machine (site review §1):
+        // the brand/model standard where one exists, else the class default.
+        $this->load->model('Lubricant_model');
+        $data['oem_fluids']   = $this->Lubricant_model->get_specs_for_equipment(
+            $data['equipment']->equipment_type_id, $data['equipment']->brand, $data['equipment']->model);
+        $data['oem_write']    = in_array((int)$this->role_id, array(1, 3), TRUE);
         $data['page_title']   = 'Equipment: ' . $data['equipment']->registration_no;
         $this->render('maintenance/equipment_view', $data);
     }

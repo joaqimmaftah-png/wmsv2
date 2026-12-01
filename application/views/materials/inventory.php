@@ -117,7 +117,11 @@ $n = function ($k) use ($import_result) {
 ?>
 
 <style>
-  #invShell {
+  /* The palette is declared for the dialogs too: #invDrawer and #invMoveModal
+     are rendered as siblings *after* #invShell closes, so a palette declared
+     only on #invShell never reaches them and their panels paint transparent
+     over the stock table. */
+  #invShell, #invDrawer, #invMoveModal {
     --inv-bg: #F8FAFC;
     --inv-surface: #FFFFFF;
     --inv-border: #E2E8F0;
@@ -138,9 +142,9 @@ $n = function ($k) use ($import_result) {
     --inv-crit-bd: #FECACA;
     color: var(--inv-text);
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    max-width: 100%;
   }
-  #invShell * { box-sizing: border-box; }
+  #invShell { max-width: 100%; }
+  #invShell *, #invDrawer *, #invMoveModal * { box-sizing: border-box; }
 
   .inv-head {
     display: flex; align-items: flex-start; justify-content: space-between;

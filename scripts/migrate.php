@@ -455,6 +455,39 @@ if ($opts['verify']) {
     if (!$coverLedger || $coverLedger['checksum'] !== hash_file('sha256', $migDir . '/0019_sick_shift_cover.sql'))
         $errors[] = 'Migration 0019 is not applied or its ledger checksum does not match the SQL file.';
 
+    // 0020 — OEM standards may be scoped by brand/model; the class-wide key
+    // must be gone and the scoped one present, or duplicates become possible.
+    $scopeColumns = array();
+    $res = $mysqli->query("SELECT COLUMN_NAME FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND COLUMN_NAME IN ('brand','model')");
+    if ($res) while ($column = $res->fetch_assoc()) $scopeColumns[$column['COLUMN_NAME']] = TRUE;
+    if (count($scopeColumns) !== 2)
+        $errors[] = 'Expected lube_specifications.brand and .model from migration 0020.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND INDEX_NAME = 'uq_lube_spec_scope' AND NON_UNIQUE = 0");
+    if (!$res || (int)$res->fetch_assoc()['c'] !== 4)
+        $errors[] = 'Expected the four-column unique key uq_lube_spec_scope (class, brand, model, fluid) from migration 0020.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lube_specifications'
+        AND INDEX_NAME = 'uq_lube_spec_eq_lube'");
+    if ($res && (int)$res->fetch_assoc()['c'] > 0)
+        $errors[] = 'Expected the class-wide unique key uq_lube_spec_eq_lube to be replaced by 0020.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'inspection_records' AND COLUMN_NAME = 'brand'");
+    if (!$res || (int)$res->fetch_assoc()['c'] !== 1)
+        $errors[] = 'Expected inspection_records.brand from migration 0020.';
+    $res = $mysqli->query("SELECT COUNT(*) AS c FROM information_schema.TABLE_CONSTRAINTS
+        WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'materials'
+        AND CONSTRAINT_NAME = 'fk_mat_lube_type' AND CONSTRAINT_TYPE = 'FOREIGN KEY'");
+    if (!$res || (int)$res->fetch_assoc()['c'] !== 1)
+        $errors[] = 'Expected materials.fk_mat_lube_type (fluid reference) from migration 0020.';
+    $res = $mysqli->query("SELECT `checksum` FROM `schema_migrations` WHERE `version` = '0020'");
+    $oemLedger = $res ? $res->fetch_assoc() : NULL;
+    if (!$oemLedger || $oemLedger['checksum'] !== hash_file('sha256', $migDir . '/0020_oem_model_specs_and_asset_inspections.sql'))
+        $errors[] = 'Migration 0020 is not applied or its ledger checksum does not match the SQL file.';
+
     $res = $mysqli->query("SELECT COUNT(*) AS c FROM `settings`");
     $settingsCount = $res ? (int)$res->fetch_assoc()['c'] : 0;
     if ($settingsCount < 25) {

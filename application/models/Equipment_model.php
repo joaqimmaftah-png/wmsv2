@@ -218,6 +218,26 @@ class Equipment_model extends CI_Model {
             ->get()->row();
     }
 
+    /**
+     * One asset by its registered fleet number (`equipment.registration_no`).
+     *
+     * Registration numbers are master data and are compared exactly as stored:
+     * no case folding, no trimming of the stored value and no "closest match".
+     * Callers that accept typed input trim it themselves before asking.
+     * Returns NULL when the fleet number is not registered — the caller decides
+     * whether that is a validation error or a legacy record.
+     */
+    public function get_by_registration_no($registration_no) {
+        $reg = trim((string)$registration_no);
+        if ($reg === '') return NULL;
+
+        return $this->db->select('e.*, et.name as type_name, et.category')
+            ->from('equipment e')
+            ->join('equipment_types et', 'et.id = e.equipment_type_id', 'left')
+            ->where('e.registration_no', $reg)
+            ->get()->row();
+    }
+
 
     /* ── W0.5  site vocabulary ─────────────────────────────────────────── */
 

@@ -134,7 +134,12 @@ if ($q !== '') {
 ?>
 
 <style>
-.bl-shell {
+/* The palette lives on the page, not on .bl-shell: the defect drawer
+   (#blDrawer) and the supervisor close modal (#blCloseModal) are rendered as
+   siblings *after* .bl-shell closes, so tokens declared on .bl-shell alone
+   never reach them — their surfaces painted transparent over the defect table.
+   Declared here for the dialogs too, without .bl-shell's layout rules. */
+.bl-shell, #blDrawer, #blCloseModal {
   --bl-bg: #F8FAFC;
   --bl-surface: #FFFFFF;
   --bl-border: #E2E8F0;
@@ -153,10 +158,12 @@ if ($q !== '') {
   --bl-crit-bg: #FEF2F2;
   --bl-crit-fg: #B91C1C;
   --bl-crit-bd: #FECACA;
-  max-width: 100%;
-  overflow-x: clip;
   color: var(--bl-text);
   font-variant-numeric: tabular-nums;
+}
+.bl-shell {
+  max-width: 100%;
+  overflow-x: clip;
 }
 .bl-header {
   display: flex;

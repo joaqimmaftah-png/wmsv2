@@ -130,6 +130,14 @@ $wo_count      = !empty($open_wos) && is_array($open_wos) ? count($open_wos) : 0
           </div>
         </div>
 
+        <div id="oem-standard-panel" class="no-print"
+             style="display:none;margin-bottom:14px;padding:10px 12px;border:1px solid var(--sep);border-radius:10px;background:var(--g1);font-size:12px;color:var(--t2);"
+             role="status" aria-live="polite">
+          <div style="font-weight:600;color:var(--t1);margin-bottom:2px;">OEM standard for this machine</div>
+          <div id="oem-standard-text">—</div>
+          <div id="oem-standard-warn" style="display:none;margin-top:4px;color:var(--amber);"></div>
+        </div>
+
         <div style="margin-bottom:14px;">
           <label class="form-label" for="work-order-select">
             Work Order <span style="font-weight:400;color:var(--t3);">(optional — link to an open maintenance job)</span>
@@ -199,6 +207,53 @@ $wo_count      = !empty($open_wos) && is_array($open_wos) ? count($open_wos) : 0
 
 <script>
 (function () {
+  /* ── OEM standard for the selected machine and fluid ────────────────
+     Mirror of Lubricant_model::get_specs_for_equipment(): the most specific
+     standard wins (brand+model → brand → model → class default). This is a
+     preview only; the server resolves and stores the baseline on save. */
+  var specs = <?= json_encode(isset($specs_by_equipment) ? $specs_by_equipment : new stdClass()) ?>;
+  var eqPick  = document.getElementById('equipment-select');
+  var lubePick= document.getElementById('lube-type-select');
+  var qtyInp  = document.getElementById('recordQty');
+  var panel   = document.getElementById('oem-standard-panel');
+  var textEl  = document.getElementById('oem-standard-text');
+  var warnEl  = document.getElementById('oem-standard-warn');
+
+  function refreshOem() {
+    if (!panel || !eqPick || !lubePick) return;
+    var map = specs[eqPick.value] || null;
+    var std = map && map[lubePick.value] ? map[lubePick.value] : null;
+    if (!std) {
+      textEl.textContent = (eqPick.value && lubePick.value)
+        ? 'No OEM standard is configured for this machine class and fluid — the issue will be saved without a baseline.'
+        : 'Select the machine and the fluid to see the OEM quantity.';
+      warnEl.style.display = 'none';
+      panel.style.display = 'block';
+      return;
+    }
+    textEl.innerHTML = '<strong>' + std.qty.toFixed(2) + ' ' + std.unit + '</strong>'
+      + ' &middot; source: ' + String(std.scope).replace(/[<>&]/g, '');
+    var used = parseFloat(qtyInp && qtyInp.value ? qtyInp.value : '');
+    if (!isNaN(used) && used > 0) {
+      var diff = used - std.qty;
+      if (Math.abs(diff) > 0.005) {
+        warnEl.style.display = 'block';
+        warnEl.textContent = (diff > 0 ? 'Over by ' : 'Under by ')
+          + Math.abs(diff).toFixed(2) + ' ' + std.unit
+          + ' — give a variance reason before saving.';
+      } else {
+        warnEl.style.display = 'none';
+      }
+    } else {
+      warnEl.style.display = 'none';
+    }
+    panel.style.display = 'block';
+  }
+  if (eqPick) eqPick.addEventListener('change', refreshOem);
+  if (lubePick) lubePick.addEventListener('change', refreshOem);
+  if (qtyInp) qtyInp.addEventListener('input', refreshOem);
+  refreshOem();
+
   var eqSel = document.getElementById('equipment-select');
   var woSel = document.getElementById('work-order-select');
   if (!eqSel || !woSel) return;

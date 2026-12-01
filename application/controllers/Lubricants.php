@@ -414,7 +414,10 @@ class Lubricants extends MY_Controller {
             $hrsRaw  = trim((string)$this->input->post('equipment_hours', TRUE));
             $eqHours = ($hrsRaw !== '' && is_numeric($hrsRaw)) ? max(0.0, (float)$hrsRaw) : NULL;
 
-            $spec     = $this->Lubricant_model->get_spec($eq->equipment_type_id, $lube_type_id);
+            // The standard that governs THIS machine: a brand/model row beats
+            // the class default (review 2026-11 §1).
+            $spec     = $this->Lubricant_model->get_spec($eq->equipment_type_id, $lube_type_id,
+                                                          $eq->brand, $eq->model);
             $rec_qty  = $spec ? (float)$spec->recommended_qty : NULL;
             $variance = $rec_qty !== NULL ? round($qty_used - $rec_qty, 2) : NULL;
 
@@ -438,9 +441,28 @@ class Lubricants extends MY_Controller {
             return;
         }
 
+        // The standards that apply to each machine, so the form can show the
+        // OEM quantity for the selected asset (and flag a typed quantity that
+        // differs) before the entry is saved. Keyed by equipment id.
+        $specs_by_equipment = array();
+        foreach ($this->Equipment_model->get_all_active() as $eq_row) {
+            $applicable = $this->Lubricant_model->get_specs_for_equipment(
+                $eq_row->equipment_type_id, $eq_row->brand, $eq_row->model);
+            $map = array();
+            foreach ($applicable as $entry) {
+                $map[(int)$entry['spec']->lube_type_id] = array(
+                    'qty'   => (float)$entry['spec']->recommended_qty,
+                    'unit'  => (string)$entry['spec']->unit,
+                    'scope' => $entry['label'],
+                );
+            }
+            $specs_by_equipment[(int)$eq_row->id] = $map;
+        }
+
         $data = array_merge($this->_base_view_flags(), array(
-            'lube_types' => $this->Lubricant_model->get_all_types(),
-            'equipment'  => $this->Equipment_model->get_all_active(),
+            'lube_types'         => $this->Lubricant_model->get_all_types(),
+            'equipment'          => $this->Equipment_model->get_all_active(),
+            'specs_by_equipment' => $specs_by_equipment,
             'open_wos'   => $this->db->select('w.id, w.wo_number, w.title, w.equipment_id, e.registration_no')
                 ->from('work_orders w')
                 ->join('equipment e', 'e.id = w.equipment_id', 'left')
@@ -500,7 +522,22 @@ class Lubricants extends MY_Controller {
     }
 
     /* ── OEM FLUID SPECIFICATIONS ───────────────────────── */
+    /**
+     * The OEM fluid standard register.
+     *
+     * A standard is scoped by machine class (equipment type) and, optionally,
+     * by the equipment brand and model — the manufacturer decides the sump
+     * capacity, so an ADT from CAT and an ADT from XCMG do not share one
+     * quantity just because they are both "ADT". Leaving brand and model blank
+     * keeps the class-wide default.
+     *
+     * The POST still writes through the original upsert; the scope is now part
+     * of the identity of a row, so saving an existing pair updates that row
+     * instead of creating a duplicate.
+     */
     public function specifications() {
+        $has_scope = $this->Lubricant_model->has_model_scope();
+
         if ($this->input->method() === 'post') {
             if (!$this->_can_lube_write()) {
                 $this->session->set_flashdata('error', 'Access denied.');
@@ -517,17 +554,36 @@ class Lubricants extends MY_Controller {
                 return;
             }
 
+            // Brand / model are free text so a new machine can be specified
+            // before it is registered. Whitespace is collapsed and compared
+            // case-insensitively; an empty value means "every brand/model".
+            $brandRaw = trim((string)$this->input->post('brand', TRUE));
+            $modelRaw = trim((string)$this->input->post('model', TRUE));
+            $brand    = $has_scope ? $this->Lubricant_model->clean_scope_key($brandRaw) : '';
+            $model    = $has_scope ? $this->Lubricant_model->clean_scope_key($modelRaw) : '';
+
             $recRaw = trim((string)$this->input->post('recommended_qty', TRUE));
             $intRaw = trim((string)$this->input->post('service_interval_hours', TRUE));
             $notes  = trim((string)$this->input->post('notes', TRUE));
             $recQty = is_numeric($recRaw) ? (float)$recRaw : -1.0;
             if (!is_finite($recQty) || $recQty < 0 || $recQty > 99999999.99
                 || ($intRaw !== '' && (!ctype_digit($intRaw) || (float)$intRaw > 2147483647))
-                || strlen($notes) > 300) {
-                $this->session->set_flashdata('error', 'Specification not saved: check quantity, interval and notes.');
+                || strlen($notes) > 300
+                || strlen($brandRaw) > 100 || strlen($modelRaw) > 100) {
+                $this->session->set_flashdata('error', 'Specification not saved: check quantity, interval, brand/model and notes.');
                 redirect('lubricants/specifications');
                 return;
             }
+
+            // A model without a brand cannot be resolved against an asset
+            // (two makers may use the same model code), so it is refused
+            // rather than silently stored as an unusable row.
+            if ($model !== '' && $brand === '') {
+                $this->session->set_flashdata('error', 'Specification not saved: choose the brand as well when the standard is model-specific.');
+                redirect('lubricants/specifications');
+                return;
+            }
+
             $row = array(
                 'equipment_type_id'      => $eq_type_id,
                 'lube_type_id'           => $lube_type_id,
@@ -535,21 +591,39 @@ class Lubricants extends MY_Controller {
                 'service_interval_hours' => $intRaw !== '' ? (int)$intRaw : NULL,
                 'notes'                  => $notes !== '' ? $notes : NULL,
             );
-            $existing = $this->Lubricant_model->get_spec($eq_type_id, $lube_type_id);
+            if ($has_scope) {
+                $row['brand'] = $brand;
+                $row['model'] = $model;
+            }
+
+            $existing = $this->Lubricant_model->find_scope_spec($eq_type_id, $lube_type_id, $brand, $model);
             $saved = $existing
                 ? $this->db->where('id', (int)$existing->id)->update('lube_specifications', $row)
                 : $this->db->insert('lube_specifications', $row);
-            $this->session->set_flashdata($saved ? 'success' : 'error',
-                $saved ? 'Specification saved.' : 'Specification could not be saved. Please try again.');
+            if ($saved) {
+                $scope = ($brand !== '')
+                    ? ' for ' . $brand . ($model !== '' ? ' ' . $model : ' (all models)')
+                    : ' for the whole ' . (string)$eqType->name . ' class';
+                $this->session->set_flashdata('success',
+                    'Specification ' . ($existing ? 'updated' : 'added') . $scope . '.');
+            } else {
+                $this->session->set_flashdata('error', 'Specification could not be saved. Please try again.');
+            }
             redirect('lubricants/specifications');
             return;
         }
 
+        $specs = $this->Lubricant_model->get_all_specs();
+        $stock = $this->Lubricant_model->get_stock_lines_by_lube();
+
         $data = array_merge($this->_base_view_flags(), array(
-            'specs'      => $this->Lubricant_model->get_all_specs(),
-            'eq_types'   => $this->db->order_by('name', 'ASC')->get('equipment_types')->result(),
-            'lube_types' => $this->Lubricant_model->get_all_types(),
-            'page_title' => 'Lube Specifications',
+            'specs'        => $specs,
+            'eq_types'     => $this->db->order_by('name', 'ASC')->get('equipment_types')->result(),
+            'lube_types'   => $this->Lubricant_model->get_all_types(),
+            'brand_models' => $has_scope ? $this->Lubricant_model->get_fleet_brand_models() : array(),
+            'stock_lines'  => $stock,
+            'has_scope'    => $has_scope,
+            'page_title'   => 'Lube Specifications',
         ));
         $this->render('lubricants/specifications', $data);
     }

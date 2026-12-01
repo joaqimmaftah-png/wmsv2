@@ -134,9 +134,10 @@ class Inspection_pdf {
             array($this->L('Date', 'Date'), $this->_s($record, 'inspection_date')),
             array($this->L('Fleet Number', 'Numéro de flotte'), $this->_s($record, 'fleet_number')),
             array($this->L('Mobile Equipment Type', 'Type d’équipement'), $this->_s($record, 'equipment_type')),
-            array($meter_label, $this->_s($record, 'smr')),
-            array('S/N', $this->_s($record, 'serial_number')),
+            array($this->L('Brand', 'Marque'), $this->_s($record, 'brand')),
             array($this->L('Model', 'Modèle'), $this->_s($record, 'model')),
+            array('S/N', $this->_s($record, 'serial_number')),
+            array($meter_label, $this->_s($record, 'smr')),
         );
         $box_h = 20;
         $box_w = $w / count($fields);
